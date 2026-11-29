@@ -1,0 +1,1912 @@
+(() => {
+  'use strict';
+
+  const APPLE_EPOCH = 978307200;
+  const DONE_RETENTION_SEC = 7 * 24 * 60 * 60;
+  const TOMBSTONE_TTL_SEC = 30 * 24 * 60 * 60;
+  const LS_CONFIG = 'nowlater_sync_config_v1';
+  const LS_DATA = 'nowlater_pages_cache_v1';
+  const LS_LANG = 'nowlater_lang_v1';
+  const LS_TIP_DISMISSED = 'nowlater_install_tip_dismissed';
+
+  const nowApple = () => Date.now() / 1000 - APPLE_EPOCH;
+  const uuid = () =>
+    (crypto.randomUUID ? crypto.randomUUID() : 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
+      const r = (Math.random() * 16) | 0;
+      return (c === 'x' ? r : (r & 0x3) | 0x8).toString(16);
+    })).toUpperCase();
+
+  const STR = {
+    zh: {
+      untitled: '未命名',
+      startTyping: '开始输入…',
+      addInNow: '点此在 Now 中输入…',
+      addInLater: '点此在 Later 中输入…',
+      syncing: '同步中…',
+      synced: '已同步',
+      offline: '离线（本地已保存）',
+      syncError: '同步失败',
+      unpaired: '未配对',
+      pairTitle: '连接电脑端 NowLater',
+      pairDesc: '在 Mac 端 NowLater 的「设置 → 手机扫码配对」用 iPhone 相机扫码，或直接粘贴配对链接。',
+      pairLinkPlaceholder: '粘贴配对链接（包含 #g=...&t=...）',
+      connect: '连接同步',
+      settingsTitle: '设置与云同步',
+      syncNow: '立即同步',
+      language: '语言',
+      rePair: '重新配对 / 更换凭据',
+      disconnect: '断开同步',
+      close: '关闭',
+      pageActions: '页面操作',
+      rename: '重命名页面',
+      moveLeft: '向左移动',
+      moveRight: '向右移动',
+      deletePage: '删除页面',
+      confirmMerge: '收起分组？三条分组线会收起，Later 和 Done 里的任务会保留在当前页。',
+      merge: '合并',
+      cancel: '取消',
+      save: '保存',
+      up: '上移',
+      down: '下移',
+      toNow: '→ Now',
+      toLater: '→ Later',
+      toDone: '→ Done',
+      del: '删除',
+      addRow: '+行',
+      addCol: '+列',
+      delRow: '-行',
+      delCol: '-列',
+      align: '对齐',
+      delTable: '删表',
+      pairedOK: '已连接云同步',
+      pairInvalid: '链接格式无效，请重新扫码或粘贴完整配对链接',
+      copied: '已保存'
+    },
+    en: {
+      untitled: 'Untitled',
+      startTyping: 'Start typing…',
+      addInNow: 'Tap to add in Now…',
+      addInLater: 'Tap to add in Later…',
+      syncing: 'Syncing…',
+      synced: 'Synced',
+      offline: 'Offline (saved locally)',
+      syncError: 'Sync failed',
+      unpaired: 'Not paired',
+      pairTitle: 'Connect Mac NowLater',
+      pairDesc: 'On Mac NowLater, open Settings → Pair iPhone (QR) and scan with Camera, or paste the pairing link.',
+      pairLinkPlaceholder: 'Paste pairing link (#g=...&t=...)',
+      connect: 'Connect',
+      settingsTitle: 'Settings & Cloud Sync',
+      syncNow: 'Sync Now',
+      language: 'Language',
+      rePair: 'Re-pair / Update Credentials',
+      disconnect: 'Disconnect',
+      close: 'Close',
+      pageActions: 'Page Options',
+      rename: 'Rename Page',
+      moveLeft: 'Move Left',
+      moveRight: 'Move Right',
+      deletePage: 'Delete Page',
+      confirmMerge: 'Merge groups? All three dividers will hide while keeping items in order.',
+      merge: 'Merge',
+      cancel: 'Cancel',
+      save: 'Save',
+      up: 'Up',
+      down: 'Down',
+      toNow: '→ Now',
+      toLater: '→ Later',
+      toDone: '→ Done',
+      del: 'Delete',
+      addRow: '+Row',
+      addCol: '+Col',
+      delRow: '-Row',
+      delCol: '-Col',
+      align: 'Align',
+      delTable: 'Del Table',
+      pairedOK: 'Cloud sync connected',
+      pairInvalid: 'Invalid pairing link',
+      copied: 'Saved'
+    }
+  };
+
+  let lang = localStorage.getItem(LS_LANG) || ((navigator.language || '').toLowerCase().startsWith('zh') ? 'zh' : 'en');
+  const t = (key) => (STR[lang] && STR[lang][key]) || STR.zh[key] || key;
+
+  // --- Data model helpers (100% compatible with Swift Models.swift & NoteTable.swift) ---
+
+  function makeLine(opts = {}) {
+    const style = opts.style || 'plain';
+    const checked = Boolean(opts.checked);
+    const done = Boolean(opts.done);
+    const line = {
+      id: opts.id || uuid(),
+      text: opts.text || '',
+      bold: Boolean(opts.bold),
+      strike: Boolean(opts.strike),
+      style,
+      checked,
+      later: Boolean(opts.later)
+    };
+    if (done) line.done = true;
+    if (done || (style === 'checklist' && checked)) {
+      line.completedAt = opts.completedAt ?? nowApple();
+    }
+    if (opts.headingStarts && opts.headingStarts.length) line.headingStarts = [...opts.headingStarts];
+    if (opts.boldRanges && opts.boldRanges.length) line.boldRanges = opts.boldRanges.map((r) => [...r]);
+    if (opts.strikeRanges && opts.strikeRanges.length) line.strikeRanges = opts.strikeRanges.map((r) => [...r]);
+    if (opts.table) line.table = opts.table;
+    return line;
+  }
+
+  function makeTable(rows = 2, cols = 2) {
+    const cells = [];
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        cells.push({ id: uuid(), row: r, column: c, rowSpan: 1, columnSpan: 1, text: '' });
+      }
+    }
+    return {
+      rowHeights: Array(rows).fill(30),
+      columnWidths: Array(cols).fill(88),
+      cells
+    };
+  }
+
+  function makePage(opts = {}) {
+    const ts = nowApple();
+    return {
+      id: opts.id || uuid(),
+      title: opts.title ?? undefined,
+      untitledNumber: opts.untitledNumber ?? 1,
+      lines: opts.lines && opts.lines.length ? opts.lines : [makeLine()],
+      showsLaterDivider: Boolean(opts.showsLaterDivider),
+      createdAt: opts.createdAt ?? ts,
+      updatedAt: opts.updatedAt ?? ts
+    };
+  }
+
+  function isLineDone(line) {
+    return Boolean(line.done) || (line.style === 'checklist' && Boolean(line.checked));
+  }
+
+  function orderedLines(lines) {
+    return [
+      ...lines.filter((l) => !isLineDone(l) && !l.later),
+      ...lines.filter((l) => !isLineDone(l) && l.later),
+      ...lines.filter((l) => isLineDone(l))
+    ];
+  }
+
+  function normalizePage(page) {
+    if (!Array.isArray(page.lines) || page.lines.length === 0) page.lines = [makeLine()];
+    const hasLater = page.lines.some((l) => !isLineDone(l) && l.later);
+    const hasDoneFlag = page.lines.some((l) => Boolean(l.done));
+    page.showsLaterDivider = Boolean(page.showsLaterDivider) || hasLater || hasDoneFlag;
+    if (page.showsLaterDivider) {
+      for (const l of page.lines) {
+        if (l.style === 'checklist' && l.checked) l.done = true;
+      }
+      page.lines = orderedLines(page.lines);
+    }
+    return page;
+  }
+
+  function numberPages(pages) {
+    const reserved = new Set();
+    const missing = [];
+    pages.forEach((p, idx) => {
+      if (Number.isInteger(p.untitledNumber) && p.untitledNumber > 0 && !reserved.has(p.untitledNumber)) {
+        reserved.add(p.untitledNumber);
+      } else {
+        missing.push(idx);
+      }
+    });
+    for (const idx of missing) {
+      if (!reserved.has(idx + 1)) {
+        pages[idx].untitledNumber = idx + 1;
+        reserved.add(idx + 1);
+      } else {
+        pages[idx].untitledNumber = null;
+      }
+    }
+    let next = 1;
+    for (const idx of missing) {
+      if (pages[idx].untitledNumber == null) {
+        while (reserved.has(next)) next++;
+        pages[idx].untitledNumber = next;
+        reserved.add(next);
+      }
+    }
+    return pages;
+  }
+
+  // Exact two-level numbering logic matching Swift NotePage.number(at:)
+  function numberAt(page, index) {
+    const lines = page.lines;
+    const current = lines[index];
+    if (!current || current.table || current.style !== 'numbered') return null;
+    const currentDone = isLineDone(current);
+    const currentHasHeading = Array.isArray(current.headingStarts) && current.headingStarts.length > 0;
+    let n = 1;
+    let i = index - 1;
+    if (currentHasHeading) {
+      while (i >= 0) {
+        const prev = lines[i];
+        const prevDone = isLineDone(prev);
+        if (prevDone !== currentDone || (!currentDone && Boolean(prev.later) !== Boolean(current.later))) break;
+        if (!prev.table && Array.isArray(prev.headingStarts) && prev.headingStarts.length > 0) {
+          if (prev.style === 'numbered') n++;
+          else break;
+        }
+        i--;
+      }
+    } else {
+      while (i >= 0) {
+        const prev = lines[i];
+        const prevDone = isLineDone(prev);
+        if (
+          prev.table ||
+          prev.style !== 'numbered' ||
+          (Array.isArray(prev.headingStarts) && prev.headingStarts.length > 0) ||
+          prevDone !== currentDone ||
+          (!currentDone && Boolean(prev.later) !== Boolean(current.later))
+        ) break;
+        n++;
+        i--;
+      }
+    }
+    return n;
+  }
+
+  function pruneExpiredDone(pages, now = nowApple()) {
+    let changed = false;
+    for (const page of pages) {
+      let pageChanged = false;
+      for (const l of page.lines) {
+        if (isLineDone(l) && l.completedAt == null) {
+          l.completedAt = now;
+          pageChanged = true;
+        }
+      }
+      const before = page.lines.length;
+      page.lines = page.lines.filter((l) => !(isLineDone(l) && l.completedAt != null && now - l.completedAt >= DONE_RETENTION_SEC));
+      if (page.lines.length !== before) {
+        if (page.lines.length === 0) page.lines = [makeLine()];
+        pageChanged = true;
+      }
+      if (pageChanged) {
+        if (page.showsLaterDivider) page.lines = orderedLines(page.lines);
+        changed = true;
+      }
+    }
+    return changed;
+  }
+
+  // --- Inline UTF-16 range & heading helpers ---
+
+  function rangesToSet(ranges, len, wholeFlag) {
+    const s = new Set();
+    if (wholeFlag) {
+      for (let i = 0; i < len; i++) s.add(i);
+      return s;
+    }
+    if (Array.isArray(ranges)) {
+      for (const [loc, l] of ranges) {
+        for (let i = Math.max(0, loc); i < Math.min(len, loc + l); i++) s.add(i);
+      }
+    }
+    return s;
+  }
+
+  function setToRanges(set, len) {
+    if (set.size === 0) return { whole: false, ranges: undefined };
+    if (len > 0 && set.size === len) return { whole: true, ranges: undefined };
+    const sorted = Array.from(set).sort((a, b) => a - b);
+    const out = [];
+    let start = sorted[0], prev = sorted[0];
+    for (let i = 1; i < sorted.length; i++) {
+      if (sorted[i] === prev + 1) {
+        prev = sorted[i];
+      } else {
+        out.push([start, prev - start + 1]);
+        start = sorted[i];
+        prev = sorted[i];
+      }
+    }
+    out.push([start, prev - start + 1]);
+    return { whole: false, ranges: out };
+  }
+
+  function lineStartOf(text, pos) {
+    let i = Math.min(Math.max(0, pos), text.length);
+    while (i > 0) {
+      const ch = text.charCodeAt(i - 1);
+      if (ch === 10 || ch === 13 || ch === 0x2028) break;
+      i--;
+    }
+    return i;
+  }
+
+  function lineRangeOf(text, pos) {
+    const start = lineStartOf(text, pos);
+    let end = start;
+    while (end < text.length) {
+      const ch = text.charCodeAt(end);
+      end++;
+      if (ch === 10 || ch === 0x2028) break;
+      if (ch === 13) {
+        if (end < text.length && text.charCodeAt(end) === 10) end++;
+        break;
+      }
+    }
+    return [start, end];
+  }
+
+  function headingLineMask(line) {
+    const mask = new Set();
+    const starts = Array.isArray(line.headingStarts) ? line.headingStarts : [];
+    const text = line.text || '';
+    for (const s of starts) {
+      const [a, b] = lineRangeOf(text, s);
+      for (let i = a; i < b; i++) mask.add(i);
+    }
+    return mask;
+  }
+
+  function shiftLineFormatting(line, newText) {
+    const oldText = line.text || '';
+    if (oldText === newText) return;
+    const hasPartial = (line.boldRanges && line.boldRanges.length) || (line.strikeRanges && line.strikeRanges.length);
+    const hasHeadings = line.headingStarts && line.headingStarts.length;
+    if (!hasPartial && !hasHeadings) {
+      line.text = newText;
+      return;
+    }
+
+    // Minimal common prefix / suffix diff in UTF-16 code units
+    let prefix = 0;
+    const minLen = Math.min(oldText.length, newText.length);
+    while (prefix < minLen && oldText.charCodeAt(prefix) === newText.charCodeAt(prefix)) prefix++;
+    let suffix = 0;
+    const maxSuffix = minLen - prefix;
+    while (suffix < maxSuffix && oldText.charCodeAt(oldText.length - 1 - suffix) === newText.charCodeAt(newText.length - 1 - suffix)) suffix++;
+
+    const oldStart = prefix;
+    const oldEnd = oldText.length - suffix;
+    const delta = newText.length - oldText.length;
+    const insertedLen = (oldEnd - oldStart) + delta;
+
+    function shiftSet(ranges, wholeFlag) {
+      if (wholeFlag) return { whole: true, ranges: undefined };
+      if (!ranges || !ranges.length) return { whole: false, ranges: undefined };
+      const oldSet = rangesToSet(ranges, oldText.length, false);
+      const neighbor = oldStart === oldEnd ? Math.max(0, oldStart - 1) : oldStart;
+      const inherits = oldSet.has(neighbor);
+      const next = new Set();
+      for (const idx of oldSet) {
+        if (idx < oldStart) next.add(idx);
+        else if (idx >= oldEnd) next.add(idx + delta);
+      }
+      if (inherits && insertedLen > 0) {
+        for (let i = oldStart; i < oldStart + insertedLen; i++) next.add(i);
+      }
+      return setToRanges(next, newText.length);
+    }
+
+    const b = shiftSet(line.boldRanges, line.bold);
+    line.bold = b.whole;
+    if (b.ranges) line.boldRanges = b.ranges; else delete line.boldRanges;
+
+    const s = shiftSet(line.strikeRanges, line.strike);
+    line.strike = s.whole;
+    if (s.ranges) line.strikeRanges = s.ranges; else delete line.strikeRanges;
+
+    if (hasHeadings) {
+      const nextH = new Set();
+      for (const hs of line.headingStarts) {
+        if (hs < oldStart) {
+          nextH.add(lineStartOf(newText, hs));
+        } else if (hs >= oldEnd) {
+          const shifted = hs + delta;
+          if (shifted <= newText.length && lineStartOf(newText, shifted) === shifted) {
+            nextH.add(shifted);
+          }
+        } else if (hs === oldStart && insertedLen > 0) {
+          if (lineStartOf(newText, oldStart) === oldStart) nextH.add(oldStart);
+        }
+      }
+      const arr = Array.from(nextH).filter((x) => x >= 0 && x <= newText.length).sort((a, b2) => a - b2);
+      if (arr.length) line.headingStarts = arr;
+      else delete line.headingStarts;
+    }
+
+    line.text = newText;
+  }
+
+  function sliceLine(line, start, end) {
+    const src = line.text || '';
+    const sub = src.slice(start, end);
+    const copy = makeLine({
+      id: uuid(),
+      text: sub,
+      bold: line.bold,
+      strike: line.strike,
+      style: line.style,
+      checked: line.checked,
+      completedAt: line.completedAt,
+      later: line.later,
+      done: line.done
+    });
+    if (!line.bold && line.boldRanges) {
+      const set = new Set();
+      for (const idx of rangesToSet(line.boldRanges, src.length, false)) {
+        if (idx >= start && idx < end) set.add(idx - start);
+      }
+      const res = setToRanges(set, sub.length);
+      copy.bold = res.whole;
+      if (res.ranges) copy.boldRanges = res.ranges;
+    }
+    if (!line.strike && line.strikeRanges) {
+      const set = new Set();
+      for (const idx of rangesToSet(line.strikeRanges, src.length, false)) {
+        if (idx >= start && idx < end) set.add(idx - start);
+      }
+      const res = setToRanges(set, sub.length);
+      copy.strike = res.whole;
+      if (res.ranges) copy.strikeRanges = res.ranges;
+    }
+    if (line.headingStarts && line.headingStarts.length) {
+      const hs = new Set();
+      for (const h of line.headingStarts) {
+        if (h >= start && h <= end) hs.add(h - start);
+      }
+      const mask = headingLineMask(line);
+      if (sub.length > 0 && mask.has(start)) hs.add(0);
+      const arr = Array.from(hs).filter((x) => x >= 0 && x <= sub.length).sort((a, b) => a - b);
+      if (arr.length) copy.headingStarts = arr;
+    }
+    return copy;
+  }
+
+  // --- Merge algorithm matching Swift Store.merge(local:remote:) ---
+
+  function mergePayloads(local, remote, now = nowApple()) {
+    const mergedDeleted = {};
+    for (const src of [local.deletedPages || {}, remote.deletedPages || {}]) {
+      for (const [id, date] of Object.entries(src)) {
+        if (now - date < TOMBSTONE_TTL_SEC) {
+          if (mergedDeleted[id] == null || date > mergedDeleted[id]) {
+            mergedDeleted[id] = date;
+          }
+        }
+      }
+    }
+
+    const localByID = new Map(local.pages.map((p) => [p.id, p]));
+    const remoteByID = new Map(remote.pages.map((p) => [p.id, p]));
+    const remoteOrderNewer =
+      remote.pageOrderUpdatedAt != null &&
+      (local.pageOrderUpdatedAt == null || remote.pageOrderUpdatedAt > local.pageOrderUpdatedAt);
+
+    const primary = (remoteOrderNewer ? remote.pages : local.pages).map((p) => p.id);
+    const secondary = (remoteOrderNewer ? local.pages : remote.pages).map((p) => p.id);
+    const seen = new Set();
+    const orderedIDs = [];
+    for (const id of [...primary, ...secondary]) {
+      if (!seen.has(id)) {
+        seen.add(id);
+        orderedIDs.push(id);
+      }
+    }
+
+    const mergedPages = [];
+    for (const id of orderedIDs) {
+      const lp = localByID.get(id);
+      const rp = remoteByID.get(id);
+      let candidate = null;
+      if (lp && rp) candidate = (rp.updatedAt || 0) > (lp.updatedAt || 0) ? rp : lp;
+      else candidate = lp || rp;
+      if (!candidate) continue;
+      if (mergedDeleted[id] != null && mergedDeleted[id] > (candidate.updatedAt || 0)) continue;
+      mergedPages.push(normalizePage(JSON.parse(JSON.stringify(candidate))));
+    }
+
+    if (mergedPages.length === 0) mergedPages.push(makePage());
+    numberPages(mergedPages);
+
+    const nextCurrent = mergedPages.some((p) => p.id === local.currentPageID)
+      ? local.currentPageID
+      : mergedPages[0].id;
+    const nextOrder =
+      local.pageOrderUpdatedAt != null && remote.pageOrderUpdatedAt != null
+        ? Math.max(local.pageOrderUpdatedAt, remote.pageOrderUpdatedAt)
+        : (local.pageOrderUpdatedAt ?? remote.pageOrderUpdatedAt ?? undefined);
+
+    const merged = {
+      currentPageID: nextCurrent,
+      pages: mergedPages
+    };
+    if (Object.keys(mergedDeleted).length) merged.deletedPages = mergedDeleted;
+    if (nextOrder != null) merged.pageOrderUpdatedAt = nextOrder;
+
+    const samePages = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+    const localChanged = !samePages(merged.pages, local.pages) || merged.currentPageID !== local.currentPageID;
+    const remoteNeedsPush = !samePages(merged.pages, remote.pages) ||
+      JSON.stringify(merged.deletedPages || {}) !== JSON.stringify(remote.deletedPages || {});
+    return { merged, localChanged, remoteNeedsPush };
+  }
+
+  // --- App State ---
+
+  const state = {
+    config: loadConfig(),
+    payload: loadLocalPayload(),
+    undoStack: [],
+    redoStack: [],
+    editingLineID: null,
+    editingCell: null, // { lineID, cellID }
+    lastSelection: { start: 0, end: 0 },
+    syncStatus: 'idle', // idle | syncing | ok | dirty | error | unpaired
+    lastSyncedAt: null,
+    lastETag: null,
+    dirty: false,
+    pushTimer: null,
+    isSyncing: false
+  };
+
+  function loadConfig() {
+    try {
+      const raw = localStorage.getItem(LS_CONFIG);
+      if (!raw) return null;
+      const cfg = JSON.parse(raw);
+      return cfg && cfg.gistID && cfg.token ? cfg : null;
+    } catch {
+      return null;
+    }
+  }
+
+  function saveConfig(cfg) {
+    state.config = cfg;
+    if (cfg) localStorage.setItem(LS_CONFIG, JSON.stringify(cfg));
+    else localStorage.removeItem(LS_CONFIG);
+  }
+
+  function loadLocalPayload() {
+    try {
+      const raw = localStorage.getItem(LS_DATA);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && Array.isArray(parsed.pages) && parsed.pages.length) {
+          parsed.pages.forEach(normalizePage);
+          numberPages(parsed.pages);
+          pruneExpiredDone(parsed.pages);
+          return parsed;
+        }
+      }
+    } catch {}
+    const page = makePage();
+    return { currentPageID: page.id, pages: [page] };
+  }
+
+  function persistLocal() {
+    try {
+      localStorage.setItem(LS_DATA, JSON.stringify(state.payload));
+    } catch {}
+  }
+
+  function currentPage() {
+    return state.payload.pages.find((p) => p.id === state.payload.currentPageID) || state.payload.pages[0];
+  }
+
+  function pageDisplayTitle(page) {
+    if (page.title && page.title.trim()) return page.title;
+    return `${t('untitled')} ${page.untitledNumber || 1}`;
+  }
+
+  function checkpoint() {
+    state.undoStack.push(JSON.stringify(state.payload));
+    if (state.undoStack.length > 60) state.undoStack.shift();
+    state.redoStack = [];
+    updateUndoButtons();
+  }
+
+  function markChanged(touchPage = true) {
+    if (touchPage) currentPage().updatedAt = nowApple();
+    persistLocal();
+    state.dirty = true;
+    setSyncStatus(state.config ? 'dirty' : 'unpaired');
+    schedulePush();
+  }
+
+  function undo() {
+    if (!state.undoStack.length) return;
+    state.redoStack.push(JSON.stringify(state.payload));
+    state.payload = JSON.parse(state.undoStack.pop());
+    state.editingLineID = null;
+    state.editingCell = null;
+    persistLocal();
+    state.dirty = true;
+    schedulePush();
+    renderAll();
+  }
+
+  function redo() {
+    if (!state.redoStack.length) return;
+    state.undoStack.push(JSON.stringify(state.payload));
+    state.payload = JSON.parse(state.redoStack.pop());
+    state.editingLineID = null;
+    state.editingCell = null;
+    persistLocal();
+    state.dirty = true;
+    schedulePush();
+    renderAll();
+  }
+
+  // --- Pairing via URL hash (#g=...&t=...) ---
+
+  function parsePairingLink(str) {
+    if (!str) return null;
+    const hashIdx = str.indexOf('#');
+    const query = hashIdx >= 0 ? str.slice(hashIdx + 1) : str;
+    const params = new URLSearchParams(query.replace(/^\?/, ''));
+    const gistID = (params.get('g') || params.get('gist') || '').trim();
+    const token = (params.get('t') || params.get('token') || '').trim();
+    if (!gistID || !token) return null;
+    return { gistID, token };
+  }
+
+  function consumeURLHashPairing() {
+    if (!location.hash) return false;
+    const parsed = parsePairingLink(location.hash);
+    if (!parsed) return false;
+    saveConfig(parsed);
+    try {
+      history.replaceState(null, '', location.pathname + location.search);
+    } catch {}
+    showToast(t('pairedOK'));
+    return true;
+  }
+
+  // --- Cloud Sync (GitHub Secret Gist) ---
+
+  function setSyncStatus(status) {
+    state.syncStatus = status;
+    const dot = document.getElementById('sync-dot');
+    if (!dot) return;
+    dot.className = 'sync-dot ' + (status === 'ok' ? 'ok' : status === 'syncing' ? 'syncing' : status === 'dirty' ? 'dirty' : status === 'error' ? 'error' : '');
+  }
+
+  function schedulePush() {
+    if (!state.config) return;
+    clearTimeout(state.pushTimer);
+    state.pushTimer = setTimeout(() => syncWithCloud(true), 1200);
+  }
+
+  async function syncWithCloud(forcePush = false) {
+    if (!state.config) {
+      setSyncStatus('unpaired');
+      return;
+    }
+    if (!navigator.onLine) {
+      setSyncStatus('dirty');
+      return;
+    }
+    if (state.isSyncing) return;
+    state.isSyncing = true;
+    setSyncStatus('syncing');
+
+    const { gistID, token } = state.config;
+    const headers = {
+      Authorization: `Bearer ${token}`,
+      Accept: 'application/vnd.github+json',
+      'X-GitHub-Api-Version': '2022-11-28'
+    };
+
+    try {
+      const getHeaders = { ...headers };
+      if (state.lastETag) getHeaders['If-None-Match'] = state.lastETag;
+      const res = await fetch(`https://api.github.com/gists/${encodeURIComponent(gistID)}`, {
+        method: 'GET',
+        headers: getHeaders,
+        cache: 'no-store'
+      });
+
+      if (res.status === 304) {
+        if (forcePush || state.dirty) {
+          await pushToGist(gistID, headers, state.payload);
+        }
+        state.dirty = false;
+        state.lastSyncedAt = new Date();
+        setSyncStatus('ok');
+        return;
+      }
+
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const etag = res.headers.get('ETag');
+      if (etag) state.lastETag = etag;
+      const json = await res.json();
+      const file = json.files && json.files['pages.json'];
+      let remotePayload = null;
+      if (file && file.content) {
+        try {
+          const parsed = JSON.parse(file.content);
+          if (parsed && Array.isArray(parsed.pages) && parsed.pages.length) remotePayload = parsed;
+        } catch {}
+      }
+
+      if (remotePayload) {
+        pruneExpiredDone(remotePayload.pages);
+        const { merged, localChanged, remoteNeedsPush } = mergePayloads(state.payload, remotePayload);
+        if (localChanged) {
+          state.payload = merged;
+          persistLocal();
+          // Only re-render if not mid-composition on the changed line
+          renderAll();
+        }
+        if (remoteNeedsPush || forcePush || state.dirty) {
+          await pushToGist(gistID, headers, merged);
+        }
+      } else {
+        await pushToGist(gistID, headers, state.payload);
+      }
+
+      state.dirty = false;
+      state.lastSyncedAt = new Date();
+      setSyncStatus('ok');
+    } catch (err) {
+      console.error('Sync error:', err);
+      setSyncStatus('error');
+    } finally {
+      state.isSyncing = false;
+    }
+  }
+
+  async function pushToGist(gistID, headers, payload) {
+    const res = await fetch(`https://api.github.com/gists/${encodeURIComponent(gistID)}`, {
+      method: 'PATCH',
+      headers: { ...headers, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        files: {
+          'pages.json': { content: JSON.stringify(payload, null, 2) }
+        }
+      })
+    });
+    if (!res.ok) throw new Error(`PATCH HTTP ${res.status}`);
+    const etag = res.headers.get('ETag');
+    if (etag) state.lastETag = etag;
+  }
+
+  // --- Mutations ---
+
+  function addPage() {
+    checkpoint();
+    const reserved = new Set(state.payload.pages.map((p) => p.untitledNumber).filter(Boolean));
+    let n = 1;
+    while (reserved.has(n)) n++;
+    const page = makePage({ untitledNumber: n });
+    state.payload.pages.push(page);
+    state.payload.currentPageID = page.id;
+    state.payload.pageOrderUpdatedAt = nowApple();
+    state.editingLineID = page.lines[0].id;
+    state.editingCell = null;
+    markChanged(false);
+    renderAll();
+    focusLine(page.lines[0].id, 0);
+  }
+
+  function selectPage(id) {
+    if (state.payload.currentPageID === id) return;
+    state.payload.currentPageID = id;
+    state.editingLineID = null;
+    state.editingCell = null;
+    persistLocal();
+    renderAll();
+  }
+
+  function renamePage(id, nextTitle) {
+    const page = state.payload.pages.find((p) => p.id === id);
+    if (!page) return;
+    const trimmed = nextTitle.replace(/\s+/g, ' ').trim();
+    const title = trimmed || undefined;
+    if (page.title === title) return;
+    checkpoint();
+    if (title) page.title = title;
+    else delete page.title;
+    page.updatedAt = nowApple();
+    markChanged(false);
+    renderTabs();
+  }
+
+  function movePageBy(id, delta) {
+    const idx = state.payload.pages.findIndex((p) => p.id === id);
+    const to = idx + delta;
+    if (idx < 0 || to < 0 || to >= state.payload.pages.length) return;
+    checkpoint();
+    const [p] = state.payload.pages.splice(idx, 1);
+    state.payload.pages.splice(to, 0, p);
+    state.payload.pageOrderUpdatedAt = nowApple();
+    markChanged(false);
+    renderTabs();
+  }
+
+  function deletePage(id) {
+    const idx = state.payload.pages.findIndex((p) => p.id === id);
+    if (idx < 0) return;
+    checkpoint();
+    const now = nowApple();
+    if (state.payload.pages.length === 1) {
+      const p = state.payload.pages[0];
+      delete p.title;
+      p.lines = [makeLine()];
+      p.showsLaterDivider = false;
+      p.updatedAt = now;
+    } else {
+      state.payload.pages.splice(idx, 1);
+      state.payload.deletedPages = state.payload.deletedPages || {};
+      state.payload.deletedPages[id] = now;
+      state.payload.pageOrderUpdatedAt = now;
+      if (state.payload.currentPageID === id) {
+        state.payload.currentPageID = state.payload.pages[Math.min(idx, state.payload.pages.length - 1)].id;
+      }
+    }
+    state.editingLineID = null;
+    state.editingCell = null;
+    markChanged(false);
+    renderAll();
+  }
+
+  function addLineInSection(section) {
+    const page = currentPage();
+    checkpoint();
+    const lines = page.lines;
+    const doneStart = page.showsLaterDivider ? lines.findIndex(isLineDone) : -1;
+    const doneIdx = doneStart === -1 ? lines.length : doneStart;
+    const laterRel = lines.slice(0, doneIdx).findIndex((l) => l.later);
+    const laterIdx = laterRel === -1 ? doneIdx : laterRel;
+
+    let line, insertAt;
+    if (section === 'later') {
+      line = makeLine({ later: true });
+      insertAt = doneIdx;
+    } else if (section === 'done') {
+      line = makeLine({ done: true, completedAt: nowApple() });
+      insertAt = lines.length;
+    } else {
+      line = makeLine({ later: false });
+      insertAt = laterIdx;
+    }
+    lines.splice(insertAt, 0, line);
+    state.editingLineID = line.id;
+    state.editingCell = null;
+    markChanged(true);
+    renderAll();
+    focusLine(line.id, 0);
+  }
+
+  function toggleChecked(lineID) {
+    const page = currentPage();
+    const idx = page.lines.findIndex((l) => l.id === lineID);
+    if (idx < 0 || page.lines[idx].table) return;
+    checkpoint();
+    const item = page.lines[idx];
+    const nextChecked = !item.checked;
+    item.checked = nextChecked;
+    const now = nowApple();
+    if (page.showsLaterDivider && item.style === 'checklist') {
+      if (nextChecked) {
+        item.done = true;
+        item.completedAt = now;
+      } else {
+        delete item.done;
+        delete item.completedAt;
+      }
+      page.lines.splice(idx, 1);
+      if (nextChecked) {
+        const doneStart = page.lines.findIndex(isLineDone);
+        page.lines.splice(doneStart === -1 ? page.lines.length : doneStart, 0, item);
+      } else {
+        let insertAt;
+        if (item.later) {
+          const doneStart = page.lines.findIndex(isLineDone);
+          insertAt = doneStart === -1 ? page.lines.length : doneStart;
+        } else {
+          const boundary = page.lines.findIndex((l) => l.later || isLineDone(l));
+          insertAt = boundary === -1 ? page.lines.length : boundary;
+        }
+        page.lines.splice(insertAt, 0, item);
+      }
+    } else {
+      if (item.style === 'checklist' && nextChecked) item.completedAt = now;
+      else delete item.completedAt;
+    }
+    markChanged(true);
+    renderAll();
+  }
+
+  function splitListItem(lineID, selStart, selEnd) {
+    const page = currentPage();
+    const idx = page.lines.findIndex((l) => l.id === lineID);
+    if (idx < 0) return;
+    const line = page.lines[idx];
+    if (line.style === 'plain') return;
+    checkpoint();
+
+    // Double-Enter on empty list item exits to plain line in the SAME section!
+    if ((line.text || '') === '' && selStart === 0 && selEnd === 0) {
+      const inDone = page.showsLaterDivider && isLineDone(line);
+      page.lines[idx] = makeLine({
+        id: line.id,
+        style: 'plain',
+        later: line.later,
+        done: inDone,
+        completedAt: inDone ? (line.completedAt ?? nowApple()) : undefined
+      });
+      markChanged(true);
+      renderAll();
+      focusLine(line.id, 0);
+      return;
+    }
+
+    const leading = sliceLine(line, 0, selStart);
+    leading.id = line.id;
+    const inDone = Boolean(line.done);
+    let trailing;
+    if (selEnd >= (line.text || '').length) {
+      trailing = makeLine({
+        style: line.style,
+        checked: inDone && line.style === 'checklist',
+        completedAt: inDone ? nowApple() : undefined,
+        later: line.later,
+        done: inDone
+      });
+    } else {
+      trailing = sliceLine(line, selEnd, line.text.length);
+      if (inDone) {
+        trailing.done = true;
+        trailing.checked = line.style === 'checklist';
+        trailing.completedAt = nowApple();
+      } else {
+        trailing.checked = false;
+        delete trailing.completedAt;
+      }
+    }
+    page.lines.splice(idx, 1, leading, trailing);
+    if (page.showsLaterDivider) page.lines = orderedLines(page.lines);
+    state.editingLineID = trailing.id;
+    markChanged(true);
+    renderAll();
+    focusLine(trailing.id, 0);
+  }
+
+  function moveRow(lineID, delta) {
+    const page = currentPage();
+    const idx = page.lines.findIndex((l) => l.id === lineID);
+    const to = idx + delta;
+    if (idx < 0 || to < 0 || to >= page.lines.length) return;
+    const a = page.lines[idx], b = page.lines[to];
+    // Stay inside same section when using up/down arrows
+    if (page.showsLaterDivider) {
+      if (isLineDone(a) !== isLineDone(b)) return;
+      if (!isLineDone(a) && Boolean(a.later) !== Boolean(b.later)) return;
+    }
+    checkpoint();
+    [page.lines[idx], page.lines[to]] = [page.lines[to], page.lines[idx]];
+    markChanged(true);
+    renderAll();
+  }
+
+  function moveRowToSection(lineID, section) {
+    const page = currentPage();
+    const idx = page.lines.findIndex((l) => l.id === lineID);
+    if (idx < 0) return;
+    checkpoint();
+    const [item] = page.lines.splice(idx, 1);
+    const now = nowApple();
+    if (section === 'now') {
+      item.later = false;
+      delete item.done;
+      if (item.style === 'checklist') item.checked = false;
+      delete item.completedAt;
+    } else if (section === 'later') {
+      item.later = true;
+      delete item.done;
+      if (item.style === 'checklist') item.checked = false;
+      delete item.completedAt;
+      page.showsLaterDivider = true;
+    } else if (section === 'done') {
+      item.done = true;
+      if (item.style === 'checklist') item.checked = true;
+      item.completedAt = item.completedAt ?? now;
+      page.showsLaterDivider = true;
+    }
+    page.lines = orderedLines(page.lines);
+    const doneIdx = page.lines.findIndex(isLineDone);
+    const doneStart = doneIdx === -1 ? page.lines.length : doneIdx;
+    const laterRel = page.lines.slice(0, doneStart).findIndex((l) => l.later);
+    const laterStart = laterRel === -1 ? doneStart : laterRel;
+    if (section === 'now') page.lines.splice(laterStart, 0, item);
+    else if (section === 'later') page.lines.splice(doneStart, 0, item);
+    else page.lines.splice(doneStart, 0, item);
+    markChanged(true);
+    renderAll();
+  }
+
+  function deleteLine(lineID) {
+    const page = currentPage();
+    const idx = page.lines.findIndex((l) => l.id === lineID);
+    if (idx < 0) return;
+    checkpoint();
+    page.lines.splice(idx, 1);
+    if (page.lines.length === 0) page.lines.push(makeLine());
+    const prev = page.lines[Math.max(0, idx - 1)];
+    state.editingLineID = prev && !prev.table ? prev.id : null;
+    state.editingCell = null;
+    markChanged(true);
+    renderAll();
+  }
+
+  function activeLine() {
+    const page = currentPage();
+    if (state.editingCell) return page.lines.find((l) => l.id === state.editingCell.lineID) || null;
+    if (state.editingLineID) return page.lines.find((l) => l.id === state.editingLineID) || null;
+    return page.lines[page.lines.length - 1] || null;
+  }
+
+  function toggleHeadingAction() {
+    const line = activeLine();
+    if (!line || line.table) return;
+    checkpoint();
+    const text = line.text || '';
+    const pos = Math.min(state.lastSelection.start || 0, text.length);
+    const start = lineStartOf(text, pos);
+    const set = new Set(line.headingStarts || []);
+    if (set.has(start)) set.delete(start);
+    else set.add(start);
+    const arr = Array.from(set).sort((a, b) => a - b);
+    if (arr.length) line.headingStarts = arr;
+    else delete line.headingStarts;
+    markChanged(true);
+    renderAll();
+    focusLine(line.id, pos);
+  }
+
+  function toggleFormatAction(format) {
+    if (state.editingCell) {
+      const page = currentPage();
+      const line = page.lines.find((l) => l.id === state.editingCell.lineID);
+      const cell = line && line.table && line.table.cells.find((c) => c.id === state.editingCell.cellID);
+      if (!cell) return;
+      checkpoint();
+      if (format === 'bold') {
+        cell.isBold = !cell.isBold;
+        if (!cell.isBold) delete cell.isBold;
+        delete cell.boldOffsets;
+      } else {
+        cell.isStruck = !cell.isStruck;
+        if (!cell.isStruck) delete cell.isStruck;
+        delete cell.strikeOffsets;
+      }
+      markChanged(true);
+      renderAll();
+      return;
+    }
+
+    const line = activeLine();
+    if (!line || line.table) return;
+    checkpoint();
+    const text = line.text || '';
+    const start = Math.min(state.lastSelection.start || 0, text.length);
+    const end = Math.min(state.lastSelection.end || 0, text.length);
+    const keyFlag = format === 'bold' ? 'bold' : 'strike';
+    const keyRanges = format === 'bold' ? 'boldRanges' : 'strikeRanges';
+
+    if (end > start && text.length > 0) {
+      const set = rangesToSet(line[keyRanges], text.length, line[keyFlag]);
+      let allOn = true;
+      for (let i = start; i < end; i++) if (!set.has(i)) { allOn = false; break; }
+      for (let i = start; i < end; i++) {
+        if (allOn) set.delete(i);
+        else set.add(i);
+      }
+      const res = setToRanges(set, text.length);
+      line[keyFlag] = res.whole;
+      if (res.ranges) line[keyRanges] = res.ranges;
+      else delete line[keyRanges];
+    } else {
+      line[keyFlag] = !line[keyFlag];
+      delete line[keyRanges];
+    }
+    markChanged(true);
+    renderAll();
+    focusLine(line.id, start, end);
+  }
+
+  function toggleStyleAction(style) {
+    const line = activeLine();
+    if (!line || line.table) return;
+    checkpoint();
+    const nextStyle = line.style === style ? 'plain' : style;
+    line.style = nextStyle;
+    const inDone = Boolean(line.done);
+    line.checked = nextStyle === 'checklist' && (inDone || line.checked);
+    if (!isLineDone(line)) delete line.completedAt;
+    if (currentPage().showsLaterDivider) currentPage().lines = orderedLines(currentPage().lines);
+    markChanged(true);
+    renderAll();
+    focusLine(line.id, (line.text || '').length);
+  }
+
+  function insertTableAction() {
+    const page = currentPage();
+    checkpoint();
+    const anchor = activeLine();
+    const anchorIdx = anchor ? page.lines.findIndex((l) => l.id === anchor.id) : -1;
+    const inDone = page.showsLaterDivider && anchor && isLineDone(anchor);
+    const tblLine = makeLine({
+      later: anchor ? anchor.later : false,
+      done: inDone,
+      completedAt: inDone ? nowApple() : undefined,
+      table: makeTable(2, 2)
+    });
+    if (anchor && !anchor.table && anchor.style === 'plain' && !(anchor.text || '').trim()) {
+      tblLine.id = anchor.id;
+      page.lines[anchorIdx] = tblLine;
+    } else if (anchorIdx >= 0) {
+      page.lines.splice(anchorIdx + 1, 0, tblLine);
+    } else {
+      page.lines.push(tblLine);
+    }
+    state.editingLineID = null;
+    state.editingCell = { lineID: tblLine.id, cellID: tblLine.table.cells[0].id };
+    markChanged(true);
+    renderAll();
+  }
+
+  function toggleGroupsAction() {
+    const page = currentPage();
+    if (!page.showsLaterDivider) {
+      checkpoint();
+      const now = nowApple();
+      page.showsLaterDivider = true;
+      for (const l of page.lines) {
+        if (l.style === 'checklist' && l.checked) {
+          l.done = true;
+          if (l.completedAt == null) l.completedAt = now;
+        }
+      }
+      page.lines = orderedLines(page.lines);
+      markChanged(true);
+      renderAll();
+      return;
+    }
+    openModal(`
+      <h3 class="modal-title">Now / Later / Done</h3>
+      <p class="modal-desc">${t('confirmMerge')}</p>
+      <div class="btn-row">
+        <button class="btn" id="m-cancel">${t('cancel')}</button>
+        <button class="btn primary" id="m-confirm">${t('merge')}</button>
+      </div>
+    `);
+    document.getElementById('m-cancel').onclick = closeModal;
+    document.getElementById('m-confirm').onclick = () => {
+      closeModal();
+      checkpoint();
+      for (const l of page.lines) {
+        l.later = false;
+        if (l.done) {
+          delete l.done;
+          if (!isLineDone(l)) delete l.completedAt;
+        }
+      }
+      page.showsLaterDivider = false;
+      markChanged(true);
+      renderAll();
+    };
+  }
+
+  // --- Table mutations ---
+
+  function tableMutate(lineID, fn) {
+    const page = currentPage();
+    const line = page.lines.find((l) => l.id === lineID);
+    if (!line || !line.table) return;
+    checkpoint();
+    fn(line.table);
+    markChanged(true);
+    renderAll();
+  }
+
+  function tableAddRow(lineID) {
+    tableMutate(lineID, (tbl) => {
+      const r = tbl.rowHeights.length;
+      const cols = tbl.columnWidths.length;
+      tbl.rowHeights.push(30);
+      for (let c = 0; c < cols; c++) {
+        tbl.cells.push({ id: uuid(), row: r, column: c, rowSpan: 1, columnSpan: 1, text: '' });
+      }
+    });
+  }
+
+  function tableAddCol(lineID) {
+    tableMutate(lineID, (tbl) => {
+      const c = tbl.columnWidths.length;
+      const rows = tbl.rowHeights.length;
+      tbl.columnWidths.push(88);
+      for (let r = 0; r < rows; r++) {
+        tbl.cells.push({ id: uuid(), row: r, column: c, rowSpan: 1, columnSpan: 1, text: '' });
+      }
+    });
+  }
+
+  function tableDeleteRow(lineID, targetRow) {
+    tableMutate(lineID, (tbl) => {
+      if (tbl.rowHeights.length <= 1) return;
+      tbl.rowHeights.splice(targetRow, 1);
+      const next = [];
+      for (const cell of tbl.cells) {
+        const end = cell.row + (cell.rowSpan || 1) - 1;
+        if (cell.row === targetRow && end === targetRow) continue;
+        if (cell.row <= targetRow && targetRow <= end) {
+          cell.rowSpan = Math.max(1, (cell.rowSpan || 1) - 1);
+        } else if (cell.row > targetRow) {
+          cell.row -= 1;
+        }
+        next.push(cell);
+      }
+      tbl.cells = next;
+    });
+  }
+
+  function tableDeleteCol(lineID, targetCol) {
+    tableMutate(lineID, (tbl) => {
+      if (tbl.columnWidths.length <= 1) return;
+      tbl.columnWidths.splice(targetCol, 1);
+      const next = [];
+      for (const cell of tbl.cells) {
+        const end = cell.column + (cell.columnSpan || 1) - 1;
+        if (cell.column === targetCol && end === targetCol) continue;
+        if (cell.column <= targetCol && targetCol <= end) {
+          cell.columnSpan = Math.max(1, (cell.columnSpan || 1) - 1);
+        } else if (cell.column > targetCol) {
+          cell.column -= 1;
+        }
+        next.push(cell);
+      }
+      tbl.cells = next;
+    });
+  }
+
+  // --- Rendering ---
+
+  function renderAll() {
+    renderTabs();
+    renderNoteList();
+    renderContextBar();
+    updateUndoButtons();
+    updateToolbarActive();
+  }
+
+  function updateUndoButtons() {
+    const u = document.getElementById('btn-undo');
+    const r = document.getElementById('btn-redo');
+    if (u) u.disabled = state.undoStack.length === 0;
+    if (r) r.disabled = state.redoStack.length === 0;
+  }
+
+  function updateToolbarActive() {
+    const page = currentPage();
+    const nlBtn = document.querySelector('[data-action="groups"]');
+    if (nlBtn) nlBtn.classList.toggle('active', Boolean(page.showsLaterDivider));
+  }
+
+  function renderTabs() {
+    const scroll = document.getElementById('tabs-scroll');
+    const wrap = document.getElementById('tabs-wrap');
+    scroll.innerHTML = '';
+    for (const page of state.payload.pages) {
+      const btn = document.createElement('button');
+      const isCurrent = page.id === state.payload.currentPageID;
+      btn.className = 'page-tab' + (isCurrent ? ' active' : '');
+      btn.textContent = pageDisplayTitle(page);
+      btn.onclick = () => {
+        if (isCurrent) openPageOptionsModal(page);
+        else selectPage(page.id);
+      };
+      scroll.appendChild(btn);
+      if (isCurrent) {
+        requestAnimationFrame(() => btn.scrollIntoView({ behavior: 'smooth', inline: 'nearest', block: 'nearest' }));
+      }
+    }
+    const updateFade = () => {
+      wrap.classList.toggle('fade-left', scroll.scrollLeft > 4);
+      wrap.classList.toggle('fade-right', scroll.scrollLeft + scroll.clientWidth < scroll.scrollWidth - 4);
+    };
+    scroll.onscroll = updateFade;
+    requestAnimationFrame(updateFade);
+  }
+
+  function renderRichLine(line) {
+    const frag = document.createDocumentFragment();
+    const text = (line.text || '').replace(/\u2028/g, '\n');
+    if (!text) return frag;
+    const boldSet = rangesToSet(line.boldRanges, text.length, line.bold);
+    const strikeSet = rangesToSet(line.strikeRanges, text.length, line.strike);
+    const headSet = headingLineMask(line);
+
+    let i = 0;
+    while (i < text.length) {
+      const h = headSet.has(i);
+      const b = boldSet.has(i);
+      const s = strikeSet.has(i);
+      let j = i + 1;
+      while (j < text.length && headSet.has(j) === h && boldSet.has(j) === b && strikeSet.has(j) === s) j++;
+      const chunk = text.slice(i, j);
+      if (!h && !b && !s) {
+        frag.appendChild(document.createTextNode(chunk));
+      } else {
+        const span = document.createElement('span');
+        if (h) span.classList.add('seg-heading');
+        if (b) span.classList.add('seg-bold');
+        if (s) span.classList.add('seg-strike');
+        span.textContent = chunk;
+        frag.appendChild(span);
+      }
+      i = j;
+    }
+    return frag;
+  }
+
+  function autoSizeTextarea(el) {
+    el.style.height = 'auto';
+    el.style.height = Math.max(28, el.scrollHeight) + 'px';
+  }
+
+  function renderNoteList() {
+    const listEl = document.getElementById('note-list');
+    const page = currentPage();
+    listEl.innerHTML = '';
+
+    const lines = page.lines;
+    const grouped = Boolean(page.showsLaterDivider);
+    const doneIdxRaw = grouped ? lines.findIndex(isLineDone) : -1;
+    const doneStart = doneIdxRaw === -1 ? lines.length : doneIdxRaw;
+    const laterRel = grouped ? lines.slice(0, doneStart).findIndex((l) => l.later) : -1;
+    const laterStart = laterRel === -1 ? doneStart : laterRel;
+
+    const addDivider = (label) => {
+      const div = document.createElement('div');
+      div.className = 'section-divider';
+      div.innerHTML = `<span>${label}</span>`;
+      listEl.appendChild(div);
+    };
+
+    const addEmptySlot = (section, hint) => {
+      const slot = document.createElement('div');
+      slot.className = 'empty-section-slot';
+      slot.textContent = hint;
+      slot.onclick = () => addLineInSection(section);
+      listEl.appendChild(slot);
+    };
+
+    const appendRow = (idx) => {
+      const line = lines[idx];
+      if (line.table) {
+        listEl.appendChild(buildTableRow(line));
+      } else {
+        listEl.appendChild(buildTextRow(page, line, idx));
+      }
+    };
+
+    if (!grouped) {
+      for (let i = 0; i < lines.length; i++) appendRow(i);
+      return;
+    }
+
+    addDivider('Now');
+    if (laterStart === 0) addEmptySlot('now', t('addInNow'));
+    for (let i = 0; i < laterStart; i++) appendRow(i);
+
+    addDivider('Later');
+    if (laterStart === doneStart) addEmptySlot('later', t('addInLater'));
+    for (let i = laterStart; i < doneStart; i++) appendRow(i);
+
+    addDivider('Done');
+    for (let i = doneStart; i < lines.length; i++) appendRow(i);
+  }
+
+  function buildTextRow(page, line, idx) {
+    const row = document.createElement('div');
+    const isList = line.style !== 'plain';
+    const done = isLineDone(line);
+    const isEditing = state.editingLineID === line.id;
+    row.className = 'note-row'
+      + (isList ? ' is-list' : '')
+      + (done ? ' is-done' : (line.later ? ' is-later' : ''))
+      + (isEditing ? ' is-focused' : '');
+    row.dataset.lineId = line.id;
+
+    if (isList) {
+      const gutter = document.createElement('div');
+      const hasFirstHeading = Array.isArray(line.headingStarts) && line.headingStarts.includes(0);
+      gutter.className = 'row-gutter' + (hasFirstHeading ? ' heading-gutter' : '');
+      if (line.style === 'numbered') {
+        const span = document.createElement('span');
+        span.className = 'gutter-num';
+        const num = numberAt(page, idx);
+        span.textContent = num != null ? `${num}.` : '';
+        gutter.appendChild(span);
+      } else if (line.style === 'checklist') {
+        const btn = document.createElement('button');
+        btn.className = 'check-btn';
+        btn.setAttribute('aria-label', 'toggle');
+        btn.innerHTML = line.checked
+          ? '<svg viewBox="0 0 24 24" width="17" height="17" fill="currentColor"><path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm4.3 7.7-5 5a1 1 0 0 1-1.4 0l-2.2-2.2a1 1 0 1 1 1.4-1.4l1.5 1.5 4.3-4.3a1 1 0 0 1 1.4 1.4z"/></svg>'
+          : '<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9"/></svg>';
+        btn.onclick = (e) => {
+          e.stopPropagation();
+          toggleChecked(line.id);
+        };
+        gutter.appendChild(btn);
+      }
+      row.appendChild(gutter);
+    }
+
+    const body = document.createElement('div');
+    body.className = 'row-body';
+
+    if (isEditing) {
+      const ta = document.createElement('textarea');
+      ta.className = 'line-input'
+        + (Array.isArray(line.headingStarts) && line.headingStarts.includes(0) ? ' is-heading' : '')
+        + (line.bold ? ' is-bold' : '')
+        + (line.strike ? ' is-strike' : '');
+      ta.rows = 1;
+      ta.value = (line.text || '').replace(/\u2028/g, '\n');
+      ta.placeholder = page.lines.length === 1 ? t('startTyping') : '';
+      ta.dataset.lineId = line.id;
+
+      let typedCheckpoint = false;
+      ta.addEventListener('input', () => {
+        if (!typedCheckpoint) {
+          checkpoint();
+          typedCheckpoint = true;
+        }
+        shiftLineFormatting(line, ta.value);
+        autoSizeTextarea(ta);
+        state.lastSelection = { start: ta.selectionStart, end: ta.selectionEnd };
+        markChanged(true);
+      });
+      const recordSel = () => {
+        state.lastSelection = { start: ta.selectionStart, end: ta.selectionEnd };
+      };
+      ta.addEventListener('select', recordSel);
+      ta.addEventListener('keyup', recordSel);
+      ta.addEventListener('mouseup', recordSel);
+      ta.addEventListener('touchend', () => setTimeout(recordSel, 30));
+
+      ta.addEventListener('keydown', (e) => {
+        if (e.isComposing) return;
+        if (e.key === 'Enter' && !e.shiftKey && line.style !== 'plain') {
+          e.preventDefault();
+          splitListItem(line.id, ta.selectionStart, ta.selectionEnd);
+        } else if (e.key === 'Backspace' && ta.value === '' && ta.selectionStart === 0 && ta.selectionEnd === 0) {
+          if (page.lines.length > 1) {
+            e.preventDefault();
+            deleteLine(line.id);
+          }
+        }
+      });
+
+      body.appendChild(ta);
+      requestAnimationFrame(() => autoSizeTextarea(ta));
+    } else {
+      const display = document.createElement('div');
+      const isEmpty = !(line.text || '');
+      display.className = 'line-display' + (isEmpty && page.lines.length === 1 ? ' placeholder' : '');
+      if (isEmpty && page.lines.length === 1) {
+        display.textContent = t('startTyping');
+      } else if (!isEmpty) {
+        display.appendChild(renderRichLine(line));
+      } else {
+        display.innerHTML = '&nbsp;';
+      }
+      display.onclick = () => {
+        state.editingLineID = line.id;
+        state.editingCell = null;
+        renderAll();
+        focusLine(line.id, (line.text || '').length);
+      };
+      body.appendChild(display);
+    }
+
+    row.appendChild(body);
+    return row;
+  }
+
+  function buildTableRow(line) {
+    const wrap = document.createElement('div');
+    const done = isLineDone(line);
+    wrap.className = 'table-row' + (done ? ' is-done' : (line.later ? ' is-later' : ''));
+    const scroll = document.createElement('div');
+    scroll.className = 'table-scroll';
+    const tbl = document.createElement('table');
+    tbl.className = 'note-table';
+    const data = line.table;
+    const rows = data.rowHeights.length;
+    const cols = data.columnWidths.length;
+
+    const colgroup = document.createElement('colgroup');
+    for (let c = 0; c < cols; c++) {
+      const col = document.createElement('col');
+      col.style.width = `${Math.max(72, data.columnWidths[c] || 88)}px`;
+      colgroup.appendChild(col);
+    }
+    tbl.appendChild(colgroup);
+
+    const anchorMap = new Map();
+    const covered = new Set();
+    for (const cell of data.cells) {
+      anchorMap.set(`${cell.row},${cell.column}`, cell);
+      const rs = cell.rowSpan || 1, cs = cell.columnSpan || 1;
+      for (let r = cell.row; r < cell.row + rs; r++) {
+        for (let c = cell.column; c < cell.column + cs; c++) {
+          if (r !== cell.row || c !== cell.column) covered.add(`${r},${c}`);
+        }
+      }
+    }
+
+    const tbody = document.createElement('tbody');
+    for (let r = 0; r < rows; r++) {
+      const tr = document.createElement('tr');
+      for (let c = 0; c < cols; c++) {
+        const key = `${r},${c}`;
+        if (covered.has(key)) continue;
+        const cell = anchorMap.get(key) || { id: uuid(), row: r, column: c, rowSpan: 1, columnSpan: 1, text: '' };
+        const td = document.createElement('td');
+        if ((cell.rowSpan || 1) > 1) td.rowSpan = cell.rowSpan;
+        if ((cell.columnSpan || 1) > 1) td.colSpan = cell.columnSpan;
+        if (cell.alignment === 'center') td.classList.add('cell-center');
+        if (cell.isBold) td.classList.add('cell-bold');
+        if (cell.isStruck) td.classList.add('cell-strike');
+
+        const isActive = state.editingCell && state.editingCell.lineID === line.id && state.editingCell.cellID === cell.id;
+        if (isActive) {
+          td.classList.add('cell-active');
+          const ta = document.createElement('textarea');
+          ta.className = 'cell-input';
+          ta.rows = 1;
+          ta.value = cell.text || '';
+          let cellCk = false;
+          ta.addEventListener('input', () => {
+            if (!cellCk) { checkpoint(); cellCk = true; }
+            cell.text = ta.value;
+            delete cell.boldOffsets;
+            delete cell.strikeOffsets;
+            ta.style.height = 'auto';
+            ta.style.height = Math.max(22, ta.scrollHeight) + 'px';
+            markChanged(true);
+          });
+          td.appendChild(ta);
+          requestAnimationFrame(() => {
+            ta.style.height = 'auto';
+            ta.style.height = Math.max(22, ta.scrollHeight) + 'px';
+            if (document.activeElement !== ta) ta.focus();
+          });
+        } else {
+          td.textContent = cell.text || '';
+          td.onclick = () => {
+            state.editingLineID = null;
+            state.editingCell = { lineID: line.id, cellID: cell.id };
+            renderAll();
+          };
+        }
+        tr.appendChild(td);
+      }
+      tbody.appendChild(tr);
+    }
+    tbl.appendChild(tbody);
+    scroll.appendChild(tbl);
+    wrap.appendChild(scroll);
+    return wrap;
+  }
+
+  function renderContextBar() {
+    const bar = document.getElementById('context-bar');
+    const page = currentPage();
+    bar.innerHTML = '';
+
+    const chip = (label, onClick, cls = '') => {
+      const b = document.createElement('button');
+      b.className = 'ctx-chip' + (cls ? ' ' + cls : '');
+      b.textContent = label;
+      b.onmousedown = (e) => e.preventDefault();
+      b.onclick = onClick;
+      bar.appendChild(b);
+    };
+
+    if (state.editingCell) {
+      const line = page.lines.find((l) => l.id === state.editingCell.lineID);
+      const cell = line && line.table && line.table.cells.find((c) => c.id === state.editingCell.cellID);
+      if (line && cell) {
+        bar.classList.remove('hidden');
+        chip(t('addRow'), () => tableAddRow(line.id));
+        chip(t('addCol'), () => tableAddCol(line.id));
+        if (line.table.rowHeights.length > 1) chip(t('delRow'), () => tableDeleteRow(line.id, cell.row));
+        if (line.table.columnWidths.length > 1) chip(t('delCol'), () => tableDeleteCol(line.id, cell.column));
+        chip(t('align'), () => {
+          tableMutate(line.id, () => {
+            cell.alignment = cell.alignment === 'center' ? 'left' : 'center';
+          });
+        }, cell.alignment === 'center' ? 'active' : '');
+        chip(t('up'), () => moveRow(line.id, -1));
+        chip(t('down'), () => moveRow(line.id, 1));
+        if (page.showsLaterDivider) {
+          chip(t('toNow'), () => moveRowToSection(line.id, 'now'));
+          chip(t('toLater'), () => moveRowToSection(line.id, 'later'));
+          chip(t('toDone'), () => moveRowToSection(line.id, 'done'));
+        }
+        chip(t('delTable'), () => deleteLine(line.id), 'danger');
+        return;
+      }
+    }
+
+    if (state.editingLineID) {
+      const line = page.lines.find((l) => l.id === state.editingLineID);
+      if (line && (line.style !== 'plain' || page.showsLaterDivider)) {
+        bar.classList.remove('hidden');
+        chip(t('up'), () => moveRow(line.id, -1));
+        chip(t('down'), () => moveRow(line.id, 1));
+        if (page.showsLaterDivider) {
+          const done = isLineDone(line);
+          if (done || line.later) chip(t('toNow'), () => moveRowToSection(line.id, 'now'));
+          if (done || !line.later) chip(t('toLater'), () => moveRowToSection(line.id, 'later'));
+          if (!done) chip(t('toDone'), () => moveRowToSection(line.id, 'done'));
+        }
+        if (page.lines.length > 1) chip(t('del'), () => deleteLine(line.id), 'danger');
+        return;
+      }
+    }
+
+    bar.classList.add('hidden');
+  }
+
+  function focusLine(lineID, selStart, selEnd) {
+    requestAnimationFrame(() => {
+      const ta = document.querySelector(`textarea.line-input[data-line-id="${lineID}"]`);
+      if (!ta) return;
+      ta.focus();
+      const s = Math.min(selStart ?? ta.value.length, ta.value.length);
+      const e = Math.min(selEnd ?? s, ta.value.length);
+      try { ta.setSelectionRange(s, e); } catch {}
+      state.lastSelection = { start: s, end: e };
+      autoSizeTextarea(ta);
+    });
+  }
+
+  // --- Modals & Toast ---
+
+  function openModal(html) {
+    const backdrop = document.getElementById('modal-backdrop');
+    const sheet = document.getElementById('modal-sheet');
+    sheet.innerHTML = html;
+    backdrop.classList.remove('hidden');
+  }
+
+  function closeModal() {
+    document.getElementById('modal-backdrop').classList.add('hidden');
+  }
+
+  let toastTimer = null;
+  function showToast(msg) {
+    const el = document.getElementById('toast');
+    el.textContent = msg;
+    el.classList.remove('hidden');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => el.classList.add('hidden'), 2000);
+  }
+
+  function openPairingModal(closable = true) {
+    openModal(`
+      <h3 class="modal-title">${t('pairTitle')}</h3>
+      <p class="modal-desc">${t('pairDesc')}</p>
+      <input id="pair-input" class="field-input" type="text" autocomplete="off" autocapitalize="none" placeholder="${t('pairLinkPlaceholder')}" />
+      <div class="btn-row">
+        ${closable ? `<button class="btn" id="m-close">${t('close')}</button>` : ''}
+        <button class="btn primary" id="m-connect">${t('connect')}</button>
+      </div>
+    `);
+    if (closable) document.getElementById('m-close').onclick = closeModal;
+    document.getElementById('m-connect').onclick = () => {
+      const val = document.getElementById('pair-input').value.trim();
+      const parsed = parsePairingLink(val);
+      if (!parsed) {
+        showToast(t('pairInvalid'));
+        return;
+      }
+      saveConfig(parsed);
+      state.lastETag = null;
+      closeModal();
+      showToast(t('pairedOK'));
+      syncWithCloud(false);
+    };
+  }
+
+  function openSettingsModal() {
+    const statusText = !state.config
+      ? t('unpaired')
+      : state.syncStatus === 'syncing'
+        ? t('syncing')
+        : state.syncStatus === 'error'
+          ? t('syncError')
+          : state.lastSyncedAt
+            ? `${t('synced')} ${state.lastSyncedAt.toTimeString().slice(0, 5)}`
+            : t('synced');
+
+    openModal(`
+      <h3 class="modal-title">${t('settingsTitle')}</h3>
+      <p class="modal-desc">${statusText}</p>
+      <div class="sheet-list">
+        ${state.config ? `<button class="sheet-item" id="s-sync"><span>${t('syncNow')}</span><span>↻</span></button>` : ''}
+        <button class="sheet-item" id="s-lang"><span>${t('language')}</span><span>${lang === 'zh' ? '简体中文' : 'English'}</span></button>
+        <button class="sheet-item" id="s-pair"><span>${t('rePair')}</span><span>›</span></button>
+        ${state.config ? `<button class="sheet-item danger" id="s-disconnect"><span>${t('disconnect')}</span></button>` : ''}
+      </div>
+      <div class="btn-row">
+        <button class="btn" id="s-close">${t('close')}</button>
+      </div>
+    `);
+    if (state.config) {
+      document.getElementById('s-sync').onclick = () => { closeModal(); syncWithCloud(true); };
+      document.getElementById('s-disconnect').onclick = () => {
+        saveConfig(null);
+        state.lastETag = null;
+        setSyncStatus('unpaired');
+        closeModal();
+      };
+    }
+    document.getElementById('s-lang').onclick = () => {
+      lang = lang === 'zh' ? 'en' : 'zh';
+      localStorage.setItem(LS_LANG, lang);
+      renderAll();
+      openSettingsModal();
+    };
+    document.getElementById('s-pair').onclick = () => openPairingModal(true);
+    document.getElementById('s-close').onclick = closeModal;
+  }
+
+  function openPageOptionsModal(page) {
+    const idx = state.payload.pages.findIndex((p) => p.id === page.id);
+    openModal(`
+      <h3 class="modal-title">${t('pageActions')}</h3>
+      <label class="field-label">${t('rename')}</label>
+      <input id="page-title-input" class="field-input" type="text" value="${(page.title || '').replace(/"/g, '&quot;')}" placeholder="${pageDisplayTitle(page)}" />
+      <div class="sheet-list">
+        ${idx > 0 ? `<button class="sheet-item" id="p-left"><span>${t('moveLeft')}</span><span>←</span></button>` : ''}
+        ${idx < state.payload.pages.length - 1 ? `<button class="sheet-item" id="p-right"><span>${t('moveRight')}</span><span>→</span></button>` : ''}
+        <button class="sheet-item danger" id="p-del"><span>${t('deletePage')}</span></button>
+      </div>
+      <div class="btn-row">
+        <button class="btn" id="p-cancel">${t('cancel')}</button>
+        <button class="btn primary" id="p-save">${t('save')}</button>
+      </div>
+    `);
+    if (idx > 0) document.getElementById('p-left').onclick = () => { movePageBy(page.id, -1); closeModal(); };
+    if (idx < state.payload.pages.length - 1) document.getElementById('p-right').onclick = () => { movePageBy(page.id, 1); closeModal(); };
+    document.getElementById('p-del').onclick = () => { closeModal(); deletePage(page.id); };
+    document.getElementById('p-cancel').onclick = closeModal;
+    document.getElementById('p-save').onclick = () => {
+      renamePage(page.id, document.getElementById('page-title-input').value);
+      closeModal();
+    };
+  }
+
+  // --- Wire Events & VisualViewport keyboard lock ---
+
+  function wireUI() {
+    document.getElementById('btn-add-page').onclick = addPage;
+    document.getElementById('btn-sync').onclick = () => {
+      if (!state.config) openPairingModal(true);
+      else syncWithCloud(true);
+    };
+    document.getElementById('btn-settings').onclick = openSettingsModal;
+
+    document.getElementById('modal-backdrop').onclick = (e) => {
+      if (e.target.id === 'modal-backdrop') closeModal();
+    };
+
+    // Tap empty draft area below the last line: enter editing directly in Done (if grouped) or bottom plain line
+    document.getElementById('draft-area').onclick = () => {
+      const page = currentPage();
+      const last = page.lines[page.lines.length - 1];
+      if (page.showsLaterDivider) {
+        if (last && isLineDone(last) && !last.table && last.style === 'plain') {
+          state.editingLineID = last.id;
+          state.editingCell = null;
+          renderAll();
+          focusLine(last.id, (last.text || '').length);
+        } else {
+          addLineInSection('done');
+        }
+      } else if (last && !last.table && last.style === 'plain') {
+        state.editingLineID = last.id;
+        state.editingCell = null;
+        renderAll();
+        focusLine(last.id, (last.text || '').length);
+      } else {
+        addLineInSection('now');
+      }
+    };
+
+    // Toolbar buttons (prevent blur on mousedown so text selection survives!)
+    document.getElementById('toolbar').addEventListener('mousedown', (e) => {
+      if (e.target.closest('button')) e.preventDefault();
+    });
+    document.getElementById('toolbar').addEventListener('click', (e) => {
+      const btn = e.target.closest('button[data-action]');
+      if (!btn || btn.disabled) return;
+      switch (btn.dataset.action) {
+        case 'heading': toggleHeadingAction(); break;
+        case 'bold': toggleFormatAction('bold'); break;
+        case 'strike': toggleFormatAction('strike'); break;
+        case 'numbered': toggleStyleAction('numbered'); break;
+        case 'checklist': toggleStyleAction('checklist'); break;
+        case 'table': insertTableAction(); break;
+        case 'groups': toggleGroupsAction(); break;
+        case 'undo': undo(); break;
+        case 'redo': redo(); break;
+      }
+    });
+
+    // Keep bottom toolbar pinned directly above iOS virtual keyboard
+    const appShell = document.getElementById('app');
+    if (window.visualViewport) {
+      const syncViewport = () => {
+        const vv = window.visualViewport;
+        appShell.style.height = `${vv.height}px`;
+        appShell.style.transform = `translateY(${vv.offsetTop}px)`;
+        appShell.classList.toggle('keyboard-open', vv.height < window.innerHeight - 100);
+      };
+      window.visualViewport.addEventListener('resize', syncViewport);
+      window.visualViewport.addEventListener('scroll', syncViewport);
+      syncViewport();
+    }
+
+    // Show iOS Add-to-Home-Screen tip once when opened inside Safari browser
+    const isIOS = /iPhone|iPad|iPod/i.test(navigator.userAgent);
+    const isStandalone = window.navigator.standalone === true || window.matchMedia('(display-mode: standalone)').matches;
+    if (isIOS && !isStandalone && !localStorage.getItem(LS_TIP_DISMISSED)) {
+      document.getElementById('install-tip').classList.remove('hidden');
+      document.getElementById('btn-dismiss-tip').onclick = () => {
+        localStorage.setItem(LS_TIP_DISMISSED, '1');
+        document.getElementById('install-tip').classList.add('hidden');
+      };
+    }
+
+    // Background sync on foreground & online reconnect
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') syncWithCloud(false);
+    });
+    window.addEventListener('online', () => syncWithCloud(state.dirty));
+    setInterval(() => {
+      if (document.visibilityState === 'visible' && !state.editingLineID && !state.editingCell) {
+        syncWithCloud(false);
+      }
+    }, 20000);
+  }
+
+  // --- Boot ---
+
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.register('./sw.js').catch(() => {});
+  }
+
+  consumeURLHashPairing();
+  wireUI();
+  renderAll();
+  if (state.config) {
+    syncWithCloud(false);
+  } else {
+    setSyncStatus('unpaired');
+    openPairingModal(true);
+  }
+})();
