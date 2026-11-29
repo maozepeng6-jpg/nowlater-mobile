@@ -46,21 +46,16 @@
       merge: '合并',
       cancel: '取消',
       save: '保存',
-      up: '上移',
-      down: '下移',
-      toNow: '→ Now',
-      toLater: '→ Later',
-      toDone: '→ Done',
-      del: '删除',
       addRow: '+行',
       addCol: '+列',
       delRow: '-行',
       delCol: '-列',
       align: '对齐',
       delTable: '删表',
+      dragToDelete: '拖到此处删除',
+      releaseToDelete: '松手删除',
       pairedOK: '已连接云同步',
-      pairInvalid: '链接格式无效，请重新扫码或粘贴完整配对链接',
-      copied: '已保存'
+      pairInvalid: '链接格式无效，请重新扫码或粘贴完整配对链接'
     },
     en: {
       untitled: 'Untitled',
@@ -91,21 +86,16 @@
       merge: 'Merge',
       cancel: 'Cancel',
       save: 'Save',
-      up: 'Up',
-      down: 'Down',
-      toNow: '→ Now',
-      toLater: '→ Later',
-      toDone: '→ Done',
-      del: 'Delete',
       addRow: '+Row',
       addCol: '+Col',
       delRow: '-Row',
       delCol: '-Col',
       align: 'Align',
       delTable: 'Del Table',
+      dragToDelete: 'Drop here to delete',
+      releaseToDelete: 'Release to delete',
       pairedOK: 'Cloud sync connected',
-      pairInvalid: 'Invalid pairing link',
-      copied: 'Saved'
+      pairInvalid: 'Invalid pairing link'
     }
   };
 
@@ -363,7 +353,6 @@
       return;
     }
 
-    // Minimal common prefix / suffix diff in UTF-16 code units
     let prefix = 0;
     const minLen = Math.min(oldText.length, newText.length);
     while (prefix < minLen && oldText.charCodeAt(prefix) === newText.charCodeAt(prefix)) prefix++;
@@ -544,14 +533,15 @@
     undoStack: [],
     redoStack: [],
     editingLineID: null,
-    editingCell: null, // { lineID, cellID }
+    editingCell: null,
     lastSelection: { start: 0, end: 0 },
-    syncStatus: 'idle', // idle | syncing | ok | dirty | error | unpaired
+    syncStatus: 'idle',
     lastSyncedAt: null,
     lastETag: null,
     dirty: false,
     pushTimer: null,
-    isSyncing: false
+    isSyncing: false,
+    suppressClickUntil: 0
   };
 
   function loadConfig() {
@@ -614,7 +604,7 @@
     if (touchPage) currentPage().updatedAt = nowApple();
     persistLocal();
     state.dirty = true;
-    setSyncStatus(state.config ? 'dirty' : 'unpaired');
+    state.syncStatus = state.config ? 'dirty' : 'unpaired';
     schedulePush();
   }
 
@@ -669,13 +659,6 @@
 
   // --- Cloud Sync (GitHub Secret Gist) ---
 
-  function setSyncStatus(status) {
-    state.syncStatus = status;
-    const dot = document.getElementById('sync-dot');
-    if (!dot) return;
-    dot.className = 'sync-dot ' + (status === 'ok' ? 'ok' : status === 'syncing' ? 'syncing' : status === 'dirty' ? 'dirty' : status === 'error' ? 'error' : '');
-  }
-
   function schedulePush() {
     if (!state.config) return;
     clearTimeout(state.pushTimer);
@@ -684,16 +667,16 @@
 
   async function syncWithCloud(forcePush = false) {
     if (!state.config) {
-      setSyncStatus('unpaired');
+      state.syncStatus = 'unpaired';
       return;
     }
     if (!navigator.onLine) {
-      setSyncStatus('dirty');
+      state.syncStatus = 'dirty';
       return;
     }
     if (state.isSyncing) return;
     state.isSyncing = true;
-    setSyncStatus('syncing');
+    state.syncStatus = 'syncing';
 
     const { gistID, token } = state.config;
     const headers = {
@@ -717,7 +700,7 @@
         }
         state.dirty = false;
         state.lastSyncedAt = new Date();
-        setSyncStatus('ok');
+        state.syncStatus = 'ok';
         return;
       }
 
@@ -740,7 +723,6 @@
         if (localChanged) {
           state.payload = merged;
           persistLocal();
-          // Only re-render if not mid-composition on the changed line
           renderAll();
         }
         if (remoteNeedsPush || forcePush || state.dirty) {
@@ -752,10 +734,10 @@
 
       state.dirty = false;
       state.lastSyncedAt = new Date();
-      setSyncStatus('ok');
+      state.syncStatus = 'ok';
     } catch (err) {
       console.error('Sync error:', err);
-      setSyncStatus('error');
+      state.syncStatus = 'error';
     } finally {
       state.isSyncing = false;
     }
@@ -931,7 +913,6 @@
     if (line.style === 'plain') return;
     checkpoint();
 
-    // Double-Enter on empty list item exits to plain line in the SAME section!
     if ((line.text || '') === '' && selStart === 0 && selEnd === 0) {
       const inDone = page.showsLaterDivider && isLineDone(line);
       page.lines[idx] = makeLine({
@@ -978,55 +959,60 @@
     focusLine(trailing.id, 0);
   }
 
-  function moveRow(lineID, delta) {
+  /// Exact symmetric drag drop into (section, indexWithinSection) matching Mac Store.moveLines
+  function moveLineTo(lineID, section, indexInSection) {
     const page = currentPage();
-    const idx = page.lines.findIndex((l) => l.id === lineID);
-    const to = idx + delta;
-    if (idx < 0 || to < 0 || to >= page.lines.length) return;
-    const a = page.lines[idx], b = page.lines[to];
-    // Stay inside same section when using up/down arrows
-    if (page.showsLaterDivider) {
-      if (isLineDone(a) !== isLineDone(b)) return;
-      if (!isLineDone(a) && Boolean(a.later) !== Boolean(b.later)) return;
-    }
-    checkpoint();
-    [page.lines[idx], page.lines[to]] = [page.lines[to], page.lines[idx]];
-    markChanged(true);
-    renderAll();
-  }
+    const oldIdx = page.lines.findIndex((l) => l.id === lineID);
+    if (oldIdx < 0) return;
 
-  function moveRowToSection(lineID, section) {
-    const page = currentPage();
-    const idx = page.lines.findIndex((l) => l.id === lineID);
-    if (idx < 0) return;
-    checkpoint();
-    const [item] = page.lines.splice(idx, 1);
+    const grouped = Boolean(page.showsLaterDivider);
+    const targetSection = grouped ? section : 'now';
+
+    const beforeJSON = JSON.stringify(page.lines);
+    const copyLines = JSON.parse(beforeJSON);
+    const [item] = copyLines.splice(oldIdx, 1);
     const now = nowApple();
-    if (section === 'now') {
-      item.later = false;
-      delete item.done;
-      if (item.style === 'checklist') item.checked = false;
-      delete item.completedAt;
-    } else if (section === 'later') {
-      item.later = true;
-      delete item.done;
-      if (item.style === 'checklist') item.checked = false;
-      delete item.completedAt;
-      page.showsLaterDivider = true;
-    } else if (section === 'done') {
-      item.done = true;
-      if (item.style === 'checklist') item.checked = true;
-      item.completedAt = item.completedAt ?? now;
-      page.showsLaterDivider = true;
+
+    if (grouped) {
+      if (targetSection === 'now') {
+        item.later = false;
+        if (isLineDone(item)) {
+          delete item.done;
+          if (item.style === 'checklist') item.checked = false;
+          delete item.completedAt;
+        }
+      } else if (targetSection === 'later') {
+        item.later = true;
+        if (isLineDone(item)) {
+          delete item.done;
+          if (item.style === 'checklist') item.checked = false;
+          delete item.completedAt;
+        }
+      } else if (targetSection === 'done') {
+        item.done = true;
+        if (item.style === 'checklist') item.checked = true;
+        item.completedAt = item.completedAt ?? now;
+      }
     }
-    page.lines = orderedLines(page.lines);
-    const doneIdx = page.lines.findIndex(isLineDone);
-    const doneStart = doneIdx === -1 ? page.lines.length : doneIdx;
-    const laterRel = page.lines.slice(0, doneStart).findIndex((l) => l.later);
+
+    const ordered = grouped ? orderedLines(copyLines) : copyLines;
+    const doneIdxRaw = grouped ? ordered.findIndex(isLineDone) : -1;
+    const doneStart = doneIdxRaw === -1 ? ordered.length : doneIdxRaw;
+    const laterRel = grouped ? ordered.slice(0, doneStart).findIndex((l) => l.later) : -1;
     const laterStart = laterRel === -1 ? doneStart : laterRel;
-    if (section === 'now') page.lines.splice(laterStart, 0, item);
-    else if (section === 'later') page.lines.splice(doneStart, 0, item);
-    else page.lines.splice(doneStart, 0, item);
+
+    let start = 0, end = ordered.length;
+    if (grouped) {
+      if (targetSection === 'now') { start = 0; end = laterStart; }
+      else if (targetSection === 'later') { start = laterStart; end = doneStart; }
+      else { start = doneStart; end = ordered.length; }
+    }
+    const clampedOffset = Math.max(0, Math.min(indexInSection, end - start));
+    ordered.splice(start + clampedOffset, 0, item);
+
+    if (JSON.stringify(ordered) === beforeJSON) return;
+    checkpoint();
+    page.lines = ordered;
     markChanged(true);
     renderAll();
   }
@@ -1038,8 +1024,7 @@
     checkpoint();
     page.lines.splice(idx, 1);
     if (page.lines.length === 0) page.lines.push(makeLine());
-    const prev = page.lines[Math.max(0, idx - 1)];
-    state.editingLineID = prev && !prev.table ? prev.id : null;
+    state.editingLineID = null;
     state.editingCell = null;
     markChanged(true);
     renderAll();
@@ -1276,12 +1261,262 @@
     });
   }
 
+  // --- Native-feel Long-Press Drag Reordering (touch + mouse) ---
+
+  const drag = {
+    timer: null,
+    active: false,
+    lineID: null,
+    originEl: null,
+    ghostEl: null,
+    indicatorEl: null,
+    startX: 0,
+    startY: 0,
+    lastY: 0,
+    offsetY: 20,
+    target: null, // { section, index }
+    armedTrash: false,
+    scrollRaf: null
+  };
+
+  function cancelLongPressTimer() {
+    if (drag.timer) {
+      clearTimeout(drag.timer);
+      drag.timer = null;
+    }
+  }
+
+  function attachLongPressDrag(el, lineID) {
+    const startPending = (clientX, clientY, targetNode) => {
+      if (drag.active) return;
+      if (targetNode && (targetNode.closest('textarea') || targetNode.closest('.check-btn'))) return;
+      cancelLongPressTimer();
+      drag.startX = clientX;
+      drag.startY = clientY;
+      drag.lastY = clientY;
+      drag.timer = setTimeout(() => {
+        drag.timer = null;
+        beginDrag(el, lineID, drag.lastY);
+      }, 320);
+    };
+
+    el.addEventListener('touchstart', (e) => {
+      if (e.touches.length !== 1) { cancelLongPressTimer(); return; }
+      const touch = e.touches[0];
+      startPending(touch.clientX, touch.clientY, e.target);
+    }, { passive: true });
+
+    el.addEventListener('mousedown', (e) => {
+      if (e.button !== 0) return;
+      startPending(e.clientX, e.clientY, e.target);
+    });
+  }
+
+  function beginDrag(el, lineID, clientY) {
+    if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+    if (navigator.vibrate) try { navigator.vibrate(12); } catch {}
+
+    const rect = el.getBoundingClientRect();
+    drag.active = true;
+    drag.lineID = lineID;
+    drag.originEl = el;
+    drag.offsetY = Math.max(12, Math.min(clientY - rect.top, 44));
+    drag.lastY = clientY;
+    drag.target = null;
+    drag.armedTrash = false;
+
+    el.classList.add('drag-origin');
+    document.getElementById('note-surface').classList.add('is-dragging');
+    const trash = document.getElementById('drag-trash');
+    trash.textContent = t('dragToDelete');
+    trash.classList.remove('hidden', 'armed');
+
+    const ghost = document.createElement('div');
+    ghost.className = 'drag-ghost';
+    const clone = el.cloneNode(true);
+    clone.classList.remove('drag-origin');
+    ghost.appendChild(clone);
+    ghost.style.top = `${clientY - drag.offsetY}px`;
+    document.body.appendChild(ghost);
+    drag.ghostEl = ghost;
+
+    const indicator = document.createElement('div');
+    indicator.className = 'drop-indicator';
+    drag.indicatorEl = indicator;
+
+    updateDragTarget(clientY);
+    startEdgeScrollLoop();
+  }
+
+  function updateDragTarget(clientY) {
+    if (!drag.active) return;
+    drag.lastY = clientY;
+    if (drag.ghostEl) drag.ghostEl.style.top = `${clientY - drag.offsetY}px`;
+
+    const trash = document.getElementById('drag-trash');
+    const trashRect = trash.getBoundingClientRect();
+    const overTrash = clientY >= trashRect.top - 8 && clientY <= trashRect.bottom + 16;
+    drag.armedTrash = overTrash;
+    trash.classList.toggle('armed', overTrash);
+    trash.textContent = overTrash ? t('releaseToDelete') : t('dragToDelete');
+
+    if (overTrash) {
+      if (drag.indicatorEl.parentNode) drag.indicatorEl.remove();
+      drag.target = null;
+      return;
+    }
+
+    const page = currentPage();
+    const grouped = Boolean(page.showsLaterDivider);
+    const listEl = document.getElementById('note-list');
+    const children = Array.from(listEl.children).filter((c) => c !== drag.indicatorEl);
+
+    let section = 'now';
+    if (grouped) {
+      const laterDiv = listEl.querySelector('.section-divider[data-section="later"]');
+      const doneDiv = listEl.querySelector('.section-divider[data-section="done"]');
+      if (doneDiv && clientY >= doneDiv.getBoundingClientRect().top) {
+        section = 'done';
+      } else if (laterDiv && clientY >= laterDiv.getBoundingClientRect().top) {
+        section = 'later';
+      } else {
+        section = 'now';
+      }
+    }
+
+    // Collect non-dragging row elements inside `section`
+    const sectionRows = children.filter((node) => {
+      if (!node.dataset.lineId || node.dataset.lineId === drag.lineID) return false;
+      if (!grouped) return true;
+      return node.dataset.section === section;
+    });
+
+    let indexInSection = sectionRows.length;
+    let insertBeforeNode = null;
+    for (let i = 0; i < sectionRows.length; i++) {
+      const r = sectionRows[i].getBoundingClientRect();
+      if (clientY < r.top + r.height / 2) {
+        indexInSection = i;
+        insertBeforeNode = sectionRows[i];
+        break;
+      }
+    }
+
+    drag.target = { section, index: indexInSection };
+
+    if (insertBeforeNode) {
+      listEl.insertBefore(drag.indicatorEl, insertBeforeNode);
+    } else if (sectionRows.length > 0) {
+      const last = sectionRows[sectionRows.length - 1];
+      last.after(drag.indicatorEl);
+    } else if (grouped) {
+      const div = listEl.querySelector(`.section-divider[data-section="${section}"]`);
+      if (div) {
+        const nextSlot = div.nextElementSibling;
+        if (nextSlot && nextSlot.classList.contains('empty-section-slot')) nextSlot.after(drag.indicatorEl);
+        else div.after(drag.indicatorEl);
+      } else {
+        listEl.appendChild(drag.indicatorEl);
+      }
+    } else {
+      listEl.appendChild(drag.indicatorEl);
+    }
+  }
+
+  function startEdgeScrollLoop() {
+    const surface = document.getElementById('note-surface');
+    const step = () => {
+      if (!drag.active) return;
+      const rect = surface.getBoundingClientRect();
+      const band = 56;
+      if (drag.lastY < rect.top + band) {
+        const ratio = Math.min(1, (rect.top + band - drag.lastY) / band);
+        surface.scrollTop -= Math.ceil(10 * ratio);
+        updateDragTarget(drag.lastY);
+      } else if (drag.lastY > rect.bottom - band && !drag.armedTrash) {
+        const ratio = Math.min(1, (drag.lastY - (rect.bottom - band)) / band);
+        surface.scrollTop += Math.ceil(10 * ratio);
+        updateDragTarget(drag.lastY);
+      }
+      drag.scrollRaf = requestAnimationFrame(step);
+    };
+    drag.scrollRaf = requestAnimationFrame(step);
+  }
+
+  function endDrag(commit) {
+    cancelLongPressTimer();
+    if (!drag.active) return;
+    if (drag.scrollRaf) { cancelAnimationFrame(drag.scrollRaf); drag.scrollRaf = null; }
+
+    const lineID = drag.lineID;
+    const target = drag.target;
+    const armedTrash = drag.armedTrash;
+
+    if (drag.originEl) drag.originEl.classList.remove('drag-origin');
+    if (drag.ghostEl) drag.ghostEl.remove();
+    if (drag.indicatorEl && drag.indicatorEl.parentNode) drag.indicatorEl.remove();
+    document.getElementById('note-surface').classList.remove('is-dragging');
+    const trash = document.getElementById('drag-trash');
+    trash.classList.add('hidden');
+    trash.classList.remove('armed');
+
+    drag.active = false;
+    drag.lineID = null;
+    drag.originEl = null;
+    drag.ghostEl = null;
+    drag.indicatorEl = null;
+    drag.target = null;
+    drag.armedTrash = false;
+    state.suppressClickUntil = Date.now() + 350;
+
+    if (!commit || !lineID) return;
+    if (armedTrash) {
+      deleteLine(lineID);
+    } else if (target) {
+      moveLineTo(lineID, target.section, target.index);
+    }
+  }
+
+  // Global touch/mouse move/end listeners for drag
+  window.addEventListener('touchmove', (e) => {
+    if (drag.active) {
+      e.preventDefault();
+      if (e.touches.length) updateDragTarget(e.touches[0].clientY);
+      return;
+    }
+    if (drag.timer && e.touches.length) {
+      const touch = e.touches[0];
+      drag.lastY = touch.clientY;
+      if (Math.hypot(touch.clientX - drag.startX, touch.clientY - drag.startY) > 8) {
+        cancelLongPressTimer();
+      }
+    }
+  }, { passive: false });
+
+  window.addEventListener('touchend', () => endDrag(true));
+  window.addEventListener('touchcancel', () => endDrag(false));
+
+  window.addEventListener('mousemove', (e) => {
+    if (drag.active) {
+      e.preventDefault();
+      updateDragTarget(e.clientY);
+      return;
+    }
+    if (drag.timer) {
+      drag.lastY = e.clientY;
+      if (Math.hypot(e.clientX - drag.startX, e.clientY - drag.startY) > 8) {
+        cancelLongPressTimer();
+      }
+    }
+  });
+  window.addEventListener('mouseup', () => endDrag(true));
+
   // --- Rendering ---
 
   function renderAll() {
     renderTabs();
     renderNoteList();
-    renderContextBar();
+    renderTableBar();
     updateUndoButtons();
     updateToolbarActive();
   }
@@ -1301,7 +1536,6 @@
 
   function renderTabs() {
     const scroll = document.getElementById('tabs-scroll');
-    const wrap = document.getElementById('tabs-wrap');
     scroll.innerHTML = '';
     for (const page of state.payload.pages) {
       const btn = document.createElement('button');
@@ -1317,12 +1551,6 @@
         requestAnimationFrame(() => btn.scrollIntoView({ behavior: 'smooth', inline: 'nearest', block: 'nearest' }));
       }
     }
-    const updateFade = () => {
-      wrap.classList.toggle('fade-left', scroll.scrollLeft > 4);
-      wrap.classList.toggle('fade-right', scroll.scrollLeft + scroll.clientWidth < scroll.scrollWidth - 4);
-    };
-    scroll.onscroll = updateFade;
-    requestAnimationFrame(updateFade);
   }
 
   function renderRichLine(line) {
@@ -1373,9 +1601,10 @@
     const laterRel = grouped ? lines.slice(0, doneStart).findIndex((l) => l.later) : -1;
     const laterStart = laterRel === -1 ? doneStart : laterRel;
 
-    const addDivider = (label) => {
+    const addDivider = (section, label) => {
       const div = document.createElement('div');
       div.className = 'section-divider';
+      div.dataset.section = section;
       div.innerHTML = `<span>${label}</span>`;
       listEl.appendChild(div);
     };
@@ -1388,33 +1617,30 @@
       listEl.appendChild(slot);
     };
 
-    const appendRow = (idx) => {
+    const appendRow = (idx, section) => {
       const line = lines[idx];
-      if (line.table) {
-        listEl.appendChild(buildTableRow(line));
-      } else {
-        listEl.appendChild(buildTextRow(page, line, idx));
-      }
+      const node = line.table ? buildTableRow(line, section) : buildTextRow(page, line, idx, section);
+      listEl.appendChild(node);
     };
 
     if (!grouped) {
-      for (let i = 0; i < lines.length; i++) appendRow(i);
+      for (let i = 0; i < lines.length; i++) appendRow(i, 'now');
       return;
     }
 
-    addDivider('Now');
+    addDivider('now', 'Now');
     if (laterStart === 0) addEmptySlot('now', t('addInNow'));
-    for (let i = 0; i < laterStart; i++) appendRow(i);
+    for (let i = 0; i < laterStart; i++) appendRow(i, 'now');
 
-    addDivider('Later');
+    addDivider('later', 'Later');
     if (laterStart === doneStart) addEmptySlot('later', t('addInLater'));
-    for (let i = laterStart; i < doneStart; i++) appendRow(i);
+    for (let i = laterStart; i < doneStart; i++) appendRow(i, 'later');
 
-    addDivider('Done');
-    for (let i = doneStart; i < lines.length; i++) appendRow(i);
+    addDivider('done', 'Done');
+    for (let i = doneStart; i < lines.length; i++) appendRow(i, 'done');
   }
 
-  function buildTextRow(page, line, idx) {
+  function buildTextRow(page, line, idx, section) {
     const row = document.createElement('div');
     const isList = line.style !== 'plain';
     const done = isLineDone(line);
@@ -1424,6 +1650,11 @@
       + (done ? ' is-done' : (line.later ? ' is-later' : ''))
       + (isEditing ? ' is-focused' : '');
     row.dataset.lineId = line.id;
+    row.dataset.section = section;
+
+    if (!isEditing) {
+      attachLongPressDrag(row, line.id);
+    }
 
     if (isList) {
       const gutter = document.createElement('div');
@@ -1511,6 +1742,7 @@
         display.innerHTML = '&nbsp;';
       }
       display.onclick = () => {
+        if (Date.now() < state.suppressClickUntil) return;
         state.editingLineID = line.id;
         state.editingCell = null;
         renderAll();
@@ -1523,10 +1755,14 @@
     return row;
   }
 
-  function buildTableRow(line) {
+  function buildTableRow(line, section) {
     const wrap = document.createElement('div');
     const done = isLineDone(line);
     wrap.className = 'table-row' + (done ? ' is-done' : (line.later ? ' is-later' : ''));
+    wrap.dataset.lineId = line.id;
+    wrap.dataset.section = section;
+    attachLongPressDrag(wrap, line.id);
+
     const scroll = document.createElement('div');
     scroll.className = 'table-scroll';
     const tbl = document.createElement('table');
@@ -1595,6 +1831,7 @@
         } else {
           td.textContent = cell.text || '';
           td.onclick = () => {
+            if (Date.now() < state.suppressClickUntil) return;
             state.editingLineID = null;
             state.editingCell = { lineID: line.id, cellID: cell.id };
             renderAll();
@@ -1610,10 +1847,21 @@
     return wrap;
   }
 
-  function renderContextBar() {
-    const bar = document.getElementById('context-bar');
-    const page = currentPage();
+  /// Compact table-structure bar ONLY when actively editing a table cell (never shown for text/list rows).
+  function renderTableBar() {
+    const bar = document.getElementById('table-bar');
     bar.innerHTML = '';
+    if (!state.editingCell) {
+      bar.classList.add('hidden');
+      return;
+    }
+    const page = currentPage();
+    const line = page.lines.find((l) => l.id === state.editingCell.lineID);
+    const cell = line && line.table && line.table.cells.find((c) => c.id === state.editingCell.cellID);
+    if (!line || !cell) {
+      bar.classList.add('hidden');
+      return;
+    }
 
     const chip = (label, onClick, cls = '') => {
       const b = document.createElement('button');
@@ -1624,50 +1872,17 @@
       bar.appendChild(b);
     };
 
-    if (state.editingCell) {
-      const line = page.lines.find((l) => l.id === state.editingCell.lineID);
-      const cell = line && line.table && line.table.cells.find((c) => c.id === state.editingCell.cellID);
-      if (line && cell) {
-        bar.classList.remove('hidden');
-        chip(t('addRow'), () => tableAddRow(line.id));
-        chip(t('addCol'), () => tableAddCol(line.id));
-        if (line.table.rowHeights.length > 1) chip(t('delRow'), () => tableDeleteRow(line.id, cell.row));
-        if (line.table.columnWidths.length > 1) chip(t('delCol'), () => tableDeleteCol(line.id, cell.column));
-        chip(t('align'), () => {
-          tableMutate(line.id, () => {
-            cell.alignment = cell.alignment === 'center' ? 'left' : 'center';
-          });
-        }, cell.alignment === 'center' ? 'active' : '');
-        chip(t('up'), () => moveRow(line.id, -1));
-        chip(t('down'), () => moveRow(line.id, 1));
-        if (page.showsLaterDivider) {
-          chip(t('toNow'), () => moveRowToSection(line.id, 'now'));
-          chip(t('toLater'), () => moveRowToSection(line.id, 'later'));
-          chip(t('toDone'), () => moveRowToSection(line.id, 'done'));
-        }
-        chip(t('delTable'), () => deleteLine(line.id), 'danger');
-        return;
-      }
-    }
-
-    if (state.editingLineID) {
-      const line = page.lines.find((l) => l.id === state.editingLineID);
-      if (line && (line.style !== 'plain' || page.showsLaterDivider)) {
-        bar.classList.remove('hidden');
-        chip(t('up'), () => moveRow(line.id, -1));
-        chip(t('down'), () => moveRow(line.id, 1));
-        if (page.showsLaterDivider) {
-          const done = isLineDone(line);
-          if (done || line.later) chip(t('toNow'), () => moveRowToSection(line.id, 'now'));
-          if (done || !line.later) chip(t('toLater'), () => moveRowToSection(line.id, 'later'));
-          if (!done) chip(t('toDone'), () => moveRowToSection(line.id, 'done'));
-        }
-        if (page.lines.length > 1) chip(t('del'), () => deleteLine(line.id), 'danger');
-        return;
-      }
-    }
-
-    bar.classList.add('hidden');
+    bar.classList.remove('hidden');
+    chip(t('addRow'), () => tableAddRow(line.id));
+    chip(t('addCol'), () => tableAddCol(line.id));
+    if (line.table.rowHeights.length > 1) chip(t('delRow'), () => tableDeleteRow(line.id, cell.row));
+    if (line.table.columnWidths.length > 1) chip(t('delCol'), () => tableDeleteCol(line.id, cell.column));
+    chip(t('align'), () => {
+      tableMutate(line.id, () => {
+        cell.alignment = cell.alignment === 'center' ? 'left' : 'center';
+      });
+    }, cell.alignment === 'center' ? 'active' : '');
+    chip(t('delTable'), () => deleteLine(line.id), 'danger');
   }
 
   function focusLine(lineID, selStart, selEnd) {
@@ -1760,7 +1975,7 @@
       document.getElementById('s-disconnect').onclick = () => {
         saveConfig(null);
         state.lastETag = null;
-        setSyncStatus('unpaired');
+        state.syncStatus = 'unpaired';
         closeModal();
       };
     }
@@ -1804,10 +2019,6 @@
 
   function wireUI() {
     document.getElementById('btn-add-page').onclick = addPage;
-    document.getElementById('btn-sync').onclick = () => {
-      if (!state.config) openPairingModal(true);
-      else syncWithCloud(true);
-    };
     document.getElementById('btn-settings').onclick = openSettingsModal;
 
     document.getElementById('modal-backdrop').onclick = (e) => {
@@ -1816,6 +2027,7 @@
 
     // Tap empty draft area below the last line: enter editing directly in Done (if grouped) or bottom plain line
     document.getElementById('draft-area').onclick = () => {
+      if (Date.now() < state.suppressClickUntil) return;
       const page = currentPage();
       const last = page.lines[page.lines.length - 1];
       if (page.showsLaterDivider) {
@@ -1837,7 +2049,6 @@
       }
     };
 
-    // Toolbar buttons (prevent blur on mousedown so text selection survives!)
     document.getElementById('toolbar').addEventListener('mousedown', (e) => {
       if (e.target.closest('button')) e.preventDefault();
     });
@@ -1857,7 +2068,6 @@
       }
     });
 
-    // Keep bottom toolbar pinned directly above iOS virtual keyboard
     const appShell = document.getElementById('app');
     if (window.visualViewport) {
       const syncViewport = () => {
@@ -1871,7 +2081,6 @@
       syncViewport();
     }
 
-    // Show iOS Add-to-Home-Screen tip once when opened inside Safari browser
     const isIOS = /iPhone|iPad|iPod/i.test(navigator.userAgent);
     const isStandalone = window.navigator.standalone === true || window.matchMedia('(display-mode: standalone)').matches;
     if (isIOS && !isStandalone && !localStorage.getItem(LS_TIP_DISMISSED)) {
@@ -1882,13 +2091,12 @@
       };
     }
 
-    // Background sync on foreground & online reconnect
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState === 'visible') syncWithCloud(false);
     });
     window.addEventListener('online', () => syncWithCloud(state.dirty));
     setInterval(() => {
-      if (document.visibilityState === 'visible' && !state.editingLineID && !state.editingCell) {
+      if (document.visibilityState === 'visible' && !state.editingLineID && !state.editingCell && !drag.active) {
         syncWithCloud(false);
       }
     }, 20000);
@@ -1906,7 +2114,7 @@
   if (state.config) {
     syncWithCloud(false);
   } else {
-    setSyncStatus('unpaired');
+    state.syncStatus = 'unpaired';
     openPairingModal(true);
   }
 })();

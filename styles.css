@@ -1,17 +1,13 @@
 :root {
   --bg: #000000;
   --surface: #111111;
-  --surface-elevated: #19191b;
+  --surface-elevated: #1b1b1e;
   --border: rgba(255, 255, 255, 0.11);
-  --border-subtle: rgba(255, 255, 255, 0.07);
   --text: rgba(255, 255, 255, 0.94);
   --text-muted: rgba(255, 255, 255, 0.56);
-  --text-dim: rgba(255, 255, 255, 0.42);
-  --pill-bg: rgba(255, 255, 255, 0.07);
-  --pill-active: rgba(255, 255, 255, 0.16);
-  --accent: #3b82f6;
+  --pill-bg: #161618;
+  --pill-active: #2a2a2e;
   --danger: #ff5c5c;
-  --ok: #34d399;
   --radius-card: 16px;
 }
 
@@ -44,14 +40,14 @@ html, body {
   background: var(--bg);
 }
 
-/* Header blended into Dynamic Island */
+/* Crisp header cleanly cleared below iPhone Dynamic Island & status bar */
 .top-header {
   flex: 0 0 auto;
   background: var(--bg);
-  padding-top: max(env(safe-area-inset-top), 10px);
+  padding-top: calc(env(safe-area-inset-top, 0px) + 8px);
   padding-left: 12px;
-  padding-right: 12px;
-  padding-bottom: 8px;
+  padding-right: 10px;
+  padding-bottom: 10px;
 }
 
 .island-bar {
@@ -68,40 +64,14 @@ html, body {
   overflow: hidden;
 }
 
-.tabs-wrap::before,
-.tabs-wrap::after {
-  content: "";
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  width: 16px;
-  pointer-events: none;
-  z-index: 2;
-  opacity: 0;
-  transition: opacity 0.15s ease;
-}
-
-.tabs-wrap::before {
-  left: 0;
-  background: linear-gradient(to right, #000000, transparent);
-}
-
-.tabs-wrap::after {
-  right: 0;
-  background: linear-gradient(to left, #000000, transparent);
-}
-
-.tabs-wrap.fade-left::before { opacity: 1; }
-.tabs-wrap.fade-right::after { opacity: 1; }
-
 .tabs-scroll {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 7px;
   overflow-x: auto;
   scrollbar-width: none;
   -webkit-overflow-scrolling: touch;
-  padding: 2px 0;
+  padding: 1px 2px;
 }
 
 .tabs-scroll::-webkit-scrollbar { display: none; }
@@ -109,24 +79,24 @@ html, body {
 .page-tab {
   flex: 0 0 auto;
   white-space: nowrap;
-  height: 30px;
-  padding: 0 12px;
+  height: 32px;
+  padding: 0 13px;
   border-radius: 999px;
-  border: 1px solid rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.10);
   background: var(--pill-bg);
-  color: rgba(255, 255, 255, 0.65);
-  font-size: 14px;
+  color: rgba(255, 255, 255, 0.72);
+  font-size: 14.5px;
   font-weight: 600;
+  letter-spacing: -0.01em;
   display: inline-flex;
   align-items: center;
   cursor: pointer;
-  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
 }
 
 .page-tab.active {
   background: var(--pill-active);
-  border-color: rgba(255, 255, 255, 0.20);
-  color: rgba(255, 255, 255, 0.96);
+  border-color: rgba(255, 255, 255, 0.24);
+  color: #ffffff;
 }
 
 .header-actions {
@@ -137,12 +107,12 @@ html, body {
 }
 
 .icon-btn {
-  width: 32px;
-  height: 32px;
+  width: 34px;
+  height: 34px;
   border: none;
   border-radius: 999px;
   background: transparent;
-  color: rgba(255, 255, 255, 0.68);
+  color: rgba(255, 255, 255, 0.76);
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -150,25 +120,7 @@ html, body {
 }
 
 .icon-btn:active {
-  background: rgba(255, 255, 255, 0.10);
-}
-
-.sync-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: rgba(255, 255, 255, 0.35);
-  transition: background 0.2s ease, transform 0.2s ease;
-}
-
-.sync-dot.ok { background: var(--ok); }
-.sync-dot.syncing { background: #60a5fa; animation: pulse 0.9s infinite ease-in-out; }
-.sync-dot.dirty { background: #fbbf24; }
-.sync-dot.error { background: var(--danger); }
-
-@keyframes pulse {
-  0%, 100% { opacity: 0.45; transform: scale(0.85); }
-  50% { opacity: 1; transform: scale(1.2); }
+  background: rgba(255, 255, 255, 0.12);
 }
 
 .install-tip {
@@ -204,12 +156,18 @@ html, body {
   background: var(--surface);
   overflow-y: auto;
   -webkit-overflow-scrolling: touch;
-  padding: 16px 0 24px;
+  padding: 14px 0 24px;
   display: flex;
   flex-direction: column;
 }
 
+.note-surface.is-dragging {
+  overflow-y: hidden;
+  touch-action: none;
+}
+
 .note-list {
+  position: relative;
   display: flex;
   flex-direction: column;
 }
@@ -252,9 +210,9 @@ html, body {
   position: relative;
   display: flex;
   align-items: flex-start;
-  padding: 2px 18px 2px 18px;
+  padding: 2px 18px;
   min-height: 30px;
-  transition: background 0.12s ease;
+  transition: background 0.12s ease, opacity 0.12s ease;
 }
 
 .note-row.is-list {
@@ -267,6 +225,61 @@ html, body {
 
 .note-row.is-focused {
   background: rgba(255, 255, 255, 0.04);
+}
+
+.note-row.drag-origin,
+.table-row.drag-origin {
+  opacity: 0.22 !important;
+}
+
+/* Floating drag ghost & drop indicator */
+.drag-ghost {
+  position: fixed;
+  left: 16px;
+  right: 16px;
+  z-index: 90;
+  pointer-events: none;
+  border-radius: 12px;
+  background: #222226;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  box-shadow: 0 14px 32px rgba(0, 0, 0, 0.65);
+  padding: 6px 12px;
+  transform: scale(1.02);
+  opacity: 0.96;
+  overflow: hidden;
+  max-height: 140px;
+}
+
+.drop-indicator {
+  height: 2px;
+  margin: -1px 16px;
+  border-radius: 2px;
+  background: rgba(255, 255, 255, 0.85);
+  box-shadow: 0 0 8px rgba(255, 255, 255, 0.35);
+  pointer-events: none;
+}
+
+.drag-trash {
+  flex: 0 0 auto;
+  margin: 6px 12px 2px;
+  height: 40px;
+  border-radius: 12px;
+  background: rgba(255, 92, 92, 0.14);
+  border: 1px dashed rgba(255, 92, 92, 0.45);
+  color: #ff8585;
+  font-size: 13px;
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: background 0.14s ease, color 0.14s ease, transform 0.14s ease;
+}
+
+.drag-trash.armed {
+  background: rgba(255, 92, 92, 0.34);
+  border-style: solid;
+  color: #ffffff;
+  transform: scale(1.01);
 }
 
 .row-gutter {
@@ -326,6 +339,9 @@ html, body {
   white-space: pre-wrap;
   word-break: break-word;
   cursor: text;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
 }
 
 .line-display.placeholder {
@@ -391,6 +407,8 @@ html, body {
 /* Table rendering */
 .table-row {
   padding: 6px 18px;
+  transition: opacity 0.12s ease;
+  -webkit-touch-callout: none;
 }
 
 .table-row.is-later { opacity: 0.72; }
@@ -453,8 +471,8 @@ html, body {
   cursor: text;
 }
 
-/* Contextual Row / Table Quick Bar */
-.context-bar {
+/* Compact Table-only Bar (only shown while editing a table cell) */
+.table-bar {
   flex: 0 0 auto;
   display: flex;
   align-items: center;
@@ -465,7 +483,7 @@ html, body {
   background: var(--bg);
 }
 
-.context-bar::-webkit-scrollbar { display: none; }
+.table-bar::-webkit-scrollbar { display: none; }
 
 .ctx-chip {
   flex: 0 0 auto;
@@ -490,14 +508,16 @@ html, body {
   border-color: rgba(255, 92, 92, 0.25);
 }
 
-/* Bottom Formatting Toolbar */
+/* Bottom Formatting Toolbar — evenly fits all 9 tools + undo/redo on every iPhone width */
 .toolbar {
   flex: 0 0 auto;
+  width: 100%;
   display: flex;
   align-items: center;
-  gap: 4px;
-  padding: 6px 12px max(env(safe-area-inset-bottom), 8px);
+  justify-content: space-between;
+  padding: 6px 8px max(env(safe-area-inset-bottom), 8px);
   background: var(--bg);
+  overflow: hidden;
 }
 
 .app-shell.keyboard-open .toolbar {
@@ -505,13 +525,15 @@ html, body {
 }
 
 .tool-btn {
-  min-width: 34px;
-  height: 34px;
-  padding: 0 6px;
+  flex: 1 1 0;
+  min-width: 0;
+  max-width: 42px;
+  height: 36px;
+  padding: 0;
   border: none;
   border-radius: 8px;
   background: transparent;
-  color: rgba(255, 255, 255, 0.78);
+  color: rgba(255, 255, 255, 0.80);
   font-size: 15px;
   display: inline-flex;
   align-items: center;
@@ -526,7 +548,14 @@ html, body {
 }
 
 .tool-btn:disabled {
-  opacity: 0.30;
+  opacity: 0.28;
+}
+
+.tool-sep {
+  flex: 0 0 1px;
+  height: 16px;
+  margin: 0 3px;
+  background: rgba(255, 255, 255, 0.14);
 }
 
 .tool-serif {
@@ -547,20 +576,16 @@ html, body {
 .nl-badge {
   position: relative;
   display: inline-block;
-  width: 22px;
-  height: 18px;
-  font-size: 10px;
+  width: 20px;
+  height: 17px;
+  font-size: 9.5px;
   font-weight: 700;
   line-height: 1;
 }
 
 .nl-n { position: absolute; top: 0; left: 0; }
-.nl-slash { position: absolute; top: 3px; left: 8px; font-weight: 400; opacity: 0.75; }
+.nl-slash { position: absolute; top: 3px; left: 7px; font-weight: 400; opacity: 0.75; }
 .nl-l { position: absolute; bottom: 0; right: 0; }
-
-.tool-spacer {
-  flex: 1 1 auto;
-}
 
 /* Modal Sheet (Pairing / Settings / Page Options) */
 .modal-backdrop {
@@ -680,12 +705,12 @@ html, body {
 
 .toast {
   position: fixed;
-  top: calc(max(env(safe-area-inset-top), 12px) + 46px);
+  top: calc(env(safe-area-inset-top, 0px) + 52px);
   left: 50%;
   transform: translateX(-50%);
   padding: 7px 14px;
   border-radius: 999px;
-  background: rgba(34, 34, 38, 0.94);
+  background: rgba(34, 34, 38, 0.96);
   border: 1px solid rgba(255, 255, 255, 0.14);
   color: #ffffff;
   font-size: 12.5px;
