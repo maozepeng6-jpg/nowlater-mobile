@@ -9,12 +9,62 @@
   const LS_LANG = 'nowlater_lang_v1';
   const LS_TIP_DISMISSED = 'nowlater_install_tip_dismissed';
 
-  const nowApple = () => Date.now() / 1000 - APPLE_EPOCH;
+  let serverClockOffsetSec = 0;
+  const nowApple = () => Date.now() / 1000 + serverClockOffsetSec - APPLE_EPOCH;
+  const stampAfter = (prev) => {
+    const tNow = nowApple();
+    return prev != null && tNow <= prev ? prev + 0.001 : tNow;
+  };
+  const UUID_RE = /^[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}$/i;
   const uuid = () =>
     (crypto.randomUUID ? crypto.randomUUID() : 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
       const r = (Math.random() * 16) | 0;
       return (c === 'x' ? r : (r & 0x3) | 0x8).toString(16);
     })).toUpperCase();
+
+  function updateClockOffsetFromResponse(res) {
+    const hdr = res && res.headers && res.headers.get('Date');
+    if (!hdr) return;
+    const ms = Date.parse(hdr);
+    if (!Number.isNaN(ms)) {
+      serverClockOffsetSec = (ms - Date.now()) / 1000;
+    }
+  }
+
+  function parseDeletedPages(raw) {
+    const out = {};
+    if (!raw) return out;
+    if (Array.isArray(raw)) {
+      for (let i = 0; i + 1 < raw.length; i += 2) {
+        const k = String(raw[i] || '').toUpperCase();
+        const v = Number(raw[i + 1]);
+        if (UUID_RE.test(k) && Number.isFinite(v)) out[k] = v;
+      }
+    } else if (typeof raw === 'object') {
+      for (const [k, v] of Object.entries(raw)) {
+        const uk = String(k).toUpperCase();
+        const nv = Number(v);
+        if (UUID_RE.test(uk) && Number.isFinite(nv)) out[uk] = nv;
+      }
+    }
+    return out;
+  }
+
+  function canonicalValue(val) {
+    if (Array.isArray(val)) return val.map(canonicalValue);
+    if (val && typeof val === 'object') {
+      const out = {};
+      for (const k of Object.keys(val).sort()) {
+        if (val[k] !== undefined) out[k] = canonicalValue(val[k]);
+      }
+      return out;
+    }
+    return val;
+  }
+
+  function canonicalStringify(val) {
+    return JSON.stringify(canonicalValue(val));
+  }
 
   const STR = {
     zh: {
@@ -461,7 +511,9 @@
 
   function mergePayloads(local, remote, now = nowApple()) {
     const mergedDeleted = {};
-    for (const src of [local.deletedPages || {}, remote.deletedPages || {}]) {
+    const localDel = parseDeletedPages(local.deletedPages);
+    const remoteDel = parseDeletedPages(remote.deletedPages);
+    for (const src of [localDel, remoteDel]) {
       for (const [id, date] of Object.entries(src)) {
         if (now - date < TOMBSTONE_TTL_SEC) {
           if (mergedDeleted[id] == null || date > mergedDeleted[id]) {
@@ -518,10 +570,12 @@
     if (Object.keys(mergedDeleted).length) merged.deletedPages = mergedDeleted;
     if (nextOrder != null) merged.pageOrderUpdatedAt = nextOrder;
 
-    const samePages = (a, b) => JSON.stringify(a) === JSON.stringify(b);
-    const localChanged = !samePages(merged.pages, local.pages) || merged.currentPageID !== local.currentPageID;
-    const remoteNeedsPush = !samePages(merged.pages, remote.pages) ||
-      JSON.stringify(merged.deletedPages || {}) !== JSON.stringify(remote.deletedPages || {});
+    const localChanged = canonicalStringify(merged.pages) !== canonicalStringify(local.pages)
+      || merged.currentPageID !== local.currentPageID
+      || canonicalStringify(mergedDeleted) !== canonicalStringify(localDel);
+    const remoteNeedsPush = canonicalStringify(merged.pages) !== canonicalStringify(remote.pages)
+      || canonicalStringify(mergedDeleted) !== canonicalStringify(remoteDel)
+      || Array.isArray(remote.deletedPages);
     return { merged, localChanged, remoteNeedsPush };
   }
 
@@ -570,6 +624,9 @@
           parsed.pages.forEach(normalizePage);
           numberPages(parsed.pages);
           pruneExpiredDone(parsed.pages);
+          const cleanDel = parseDeletedPages(parsed.deletedPages);
+          if (Object.keys(cleanDel).length) parsed.deletedPages = cleanDel;
+          else delete parsed.deletedPages;
           return parsed;
         }
       }
@@ -601,7 +658,10 @@
   }
 
   function markChanged(touchPage = true) {
-    if (touchPage) currentPage().updatedAt = nowApple();
+    if (touchPage) {
+      const p = currentPage();
+      p.updatedAt = stampAfter(p.updatedAt);
+    }
     persistLocal();
     state.dirty = true;
     state.syncStatus = state.config ? 'dirty' : 'unpaired';
@@ -662,7 +722,7 @@
   function schedulePush() {
     if (!state.config) return;
     clearTimeout(state.pushTimer);
-    state.pushTimer = setTimeout(() => syncWithCloud(true), 1200);
+    state.pushTimer = setTimeout(() => syncWithCloud(true), 800);
   }
 
   async function syncWithCloud(forcePush = false) {
@@ -674,7 +734,10 @@
       state.syncStatus = 'dirty';
       return;
     }
-    if (state.isSyncing) return;
+    if (state.isSyncing) {
+      if (forcePush) state.needsRetryPush = true;
+      return;
+    }
     state.isSyncing = true;
     state.syncStatus = 'syncing';
 
@@ -693,6 +756,7 @@
         headers: getHeaders,
         cache: 'no-store'
       });
+      updateClockOffsetFromResponse(res);
 
       if (res.status === 304) {
         if (forcePush || state.dirty) {
@@ -710,11 +774,15 @@
       const json = await res.json();
       const file = json.files && json.files['pages.json'];
       let remotePayload = null;
-      if (file && file.content) {
-        try {
-          const parsed = JSON.parse(file.content);
-          if (parsed && Array.isArray(parsed.pages) && parsed.pages.length) remotePayload = parsed;
-        } catch {}
+      if (file && typeof file.content === 'string') {
+        const trimmed = file.content.trim();
+        if (trimmed && trimmed !== '{}') {
+          const parsed = JSON.parse(trimmed);
+          if (!parsed || !Array.isArray(parsed.pages) || !parsed.pages.length) {
+            throw new Error('Invalid remote pages.json');
+          }
+          remotePayload = parsed;
+        }
       }
 
       if (remotePayload) {
@@ -740,19 +808,33 @@
       state.syncStatus = 'error';
     } finally {
       state.isSyncing = false;
+      if (state.needsRetryPush) {
+        state.needsRetryPush = false;
+        schedulePush();
+      }
     }
   }
 
   async function pushToGist(gistID, headers, payload) {
+    const clean = {
+      currentPageID: payload.currentPageID,
+      pages: payload.pages
+    };
+    const del = parseDeletedPages(payload.deletedPages);
+    if (Object.keys(del).length) clean.deletedPages = del;
+    if (payload.pageOrderUpdatedAt != null) clean.pageOrderUpdatedAt = payload.pageOrderUpdatedAt;
+
     const res = await fetch(`https://api.github.com/gists/${encodeURIComponent(gistID)}`, {
       method: 'PATCH',
       headers: { ...headers, 'Content-Type': 'application/json' },
+      keepalive: true,
       body: JSON.stringify({
         files: {
-          'pages.json': { content: JSON.stringify(payload, null, 2) }
+          'pages.json': { content: JSON.stringify(canonicalValue(clean), null, 2) }
         }
       })
     });
+    updateClockOffsetFromResponse(res);
     if (!res.ok) throw new Error(`PATCH HTTP ${res.status}`);
     const etag = res.headers.get('ETag');
     if (etag) state.lastETag = etag;
@@ -1728,6 +1810,9 @@
         }
       });
 
+      ta.addEventListener('blur', () => {
+        if (state.dirty) syncWithCloud(true);
+      });
       body.appendChild(ta);
       requestAnimationFrame(() => autoSizeTextarea(ta));
     } else {
@@ -2093,13 +2178,17 @@
 
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState === 'visible') syncWithCloud(false);
+      else if (state.dirty) syncWithCloud(true);
+    });
+    window.addEventListener('pagehide', () => {
+      if (state.dirty) syncWithCloud(true);
     });
     window.addEventListener('online', () => syncWithCloud(state.dirty));
     setInterval(() => {
       if (document.visibilityState === 'visible' && !state.editingLineID && !state.editingCell && !drag.active) {
         syncWithCloud(false);
       }
-    }, 20000);
+    }, 10000);
   }
 
   // --- Boot ---
