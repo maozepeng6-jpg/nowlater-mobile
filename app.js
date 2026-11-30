@@ -7,6 +7,7 @@
   const LS_CONFIG = 'nowlater_sync_config_v1';
   const LS_DATA = 'nowlater_pages_cache_v1';
   const LS_LANG = 'nowlater_lang_v1';
+  const LS_HIDDEN_TABS = 'nowlater_hidden_fixed_tabs_v1';
   const LS_TIP_DISMISSED = 'nowlater_install_tip_dismissed';
 
   let serverClockOffsetSec = 0;
@@ -604,9 +605,10 @@
     suppressClickUntil: 0
   };
 
+  let journalNotes = null;
   const planner = DailyPlanner.editor({
     page: currentPage, lang: () => lang, uuid, stamp: stampAfter,
-    save: () => markChanged(false), modal: openModal, close: closeModal, serialize: canonicalStringify
+    save: () => markChanged(false), mountNotes: mountJournalNotes, historyChanged: updateUndoButtons, modal: openModal, close: closeModal, serialize: canonicalStringify
   });
 
   function loadConfig() {
@@ -654,6 +656,42 @@
 
   function currentPage() {
     return state.payload.pages.find((p) => p.id === state.payload.currentPageID) || state.payload.pages[0];
+  }
+
+  function mountJournalNotes(element, dateID, day, save) {
+    const pageID = currentPage().id;
+    const stored = DailyPlanner.usableNoteLines(day);
+    const previous = journalNotes;
+    const preserve = previous?.pageID === pageID && previous.dateID === dateID && !stored &&
+      DailyPlanner.notesText(previous.page.lines) === day.notes;
+    const lines = stored ? JSON.parse(JSON.stringify(day.noteLines))
+      : [makeLine({ id: preserve ? previous.page.lines[0].id : undefined, text: day.notes })];
+    journalNotes = { pageID, dateID, element, page: { id: pageID, lines, showsLaterDivider: false }, save };
+    renderNoteList(element, journalNotes.page);
+    element.onclick = event => {
+      if (event.target !== element) return;
+      const last = journalNotes.page.lines.at(-1);
+      if (!last || last.table) { addLineInSection('now'); return; }
+      state.editingCell = null;
+      state.editingLineID = last.id;
+      renderAll();
+      focusLine(last.id, last.text.length);
+    };
+  }
+
+  function editorPage() {
+    const current = currentPage();
+    return current.pageKind === 'dailyPlanner' ? journalNotes.page : current;
+  }
+
+  function commitEditor() {
+    if (currentPage().pageKind === 'dailyPlanner') {
+      if (journalNotes?.pageID === currentPage().id) journalNotes.save(journalNotes.page.lines);
+    } else markChanged(true);
+  }
+
+  function checkpointEditor() {
+    if (currentPage().pageKind !== 'dailyPlanner') checkpoint();
   }
 
   function pageDisplayTitle(page) {
@@ -865,25 +903,65 @@
 
   // --- Mutations ---
 
+  const fixedIDs = {
+    nowLater: '00000000-0000-4000-8000-000000000001',
+    dailyPlanner: '00000000-0000-4000-8000-000000000002'
+  };
+
+  function fixedPage(kind) {
+    const candidates = state.payload.pages.filter(page => kind === 'dailyPlanner'
+      ? page.pageKind === kind : page.pageKind !== 'dailyPlanner' && page.showsLaterDivider);
+    const reserved = candidates.find(page => page.id.toUpperCase() === fixedIDs[kind]);
+    if (reserved) return reserved;
+    const titles = kind === 'nowLater' ? ['now / later'] : ['每日记录', 'daily planner'];
+    const named = page => Number(titles.includes((page.title || '').toLowerCase()));
+    return candidates.sort((a, b) => named(b) - named(a) ||
+      (a.createdAt ?? 0) - (b.createdAt ?? 0) || a.id.toUpperCase().localeCompare(b.id.toUpperCase()))[0];
+  }
+
+  function ensureVisiblePage() {
+    const specials = ['nowLater', 'dailyPlanner'].map(kind => ({ kind, page: fixedPage(kind) }));
+    const active = specials.find(({page}) => page?.id === state.payload.currentPageID);
+    if (!active || fixedTabVisible(active.kind)) return;
+    const other = state.payload.pages.find(page => !specials.some(entry => entry.page?.id === page.id))
+      || specials.find(entry => entry.page && fixedTabVisible(entry.kind))?.page;
+    if (other) {
+      state.payload.currentPageID = other.id;
+      planner.reset();
+      state.editingLineID = null;
+      state.editingCell = null;
+      persistLocal();
+    } else {
+      const available = specials.find(entry => fixedTabVisible(entry.kind));
+      addPage(available?.kind ?? 'note');
+    }
+  }
+
+  function openFixedPage(kind) {
+    const page = fixedPage(kind);
+    if (page) selectPage(page.id);
+    else addPage(kind);
+  }
+
   function addPage(kind = 'note') {
     checkpoint();
     const reserved = new Set(state.payload.pages.map((p) => p.untitledNumber).filter(Boolean));
     let n = 1;
     while (reserved.has(n)) n++;
-    const page = makePage({ untitledNumber: n });
+    const id = fixedIDs[kind];
+    // Older clients may have explicitly converted a special page to an ordinary note.
+    const occupied = id && state.payload.pages.some(page => page.id.toUpperCase() === id);
+    const page = makePage({ id: occupied ? undefined : id, untitledNumber: n });
     if (kind !== 'note') {
-      const base = kind === 'dailyPlanner' ? (lang === 'zh' ? '每日记录' : 'Daily Planner') : 'Now / Later';
-      const titles = new Set(state.payload.pages.map(p => p.title));
-      let suffix = 2;
-      page.title = base;
-      while (titles.has(page.title)) page.title = base + ' ' + suffix++;
+      page.title = fixedTabTitle(kind);
       if (kind === 'dailyPlanner') page.pageKind = kind;
       else page.showsLaterDivider = true;
     }
     planner.reset();
     state.payload.pages.push(page);
+    delete state.payload.deletedPages?.[page.id];
     state.payload.currentPageID = page.id;
-    state.payload.pageOrderUpdatedAt = nowApple();
+    state.payload.pageOrderUpdatedAt = stampAfter(state.payload.pageOrderUpdatedAt);
     state.editingLineID = kind === 'note' ? page.lines[0].id : null;
     state.editingCell = null;
     markChanged(false);
@@ -954,8 +1032,8 @@
   }
 
   function addLineInSection(section) {
-    const page = currentPage();
-    checkpoint();
+    const page = editorPage();
+    checkpointEditor();
     const lines = page.lines;
     const doneStart = page.showsLaterDivider ? lines.findIndex(isLineDone) : -1;
     const doneIdx = doneStart === -1 ? lines.length : doneStart;
@@ -976,16 +1054,16 @@
     lines.splice(insertAt, 0, line);
     state.editingLineID = line.id;
     state.editingCell = null;
-    markChanged(true);
+    commitEditor();
     renderAll();
     focusLine(line.id, 0);
   }
 
   function toggleChecked(lineID) {
-    const page = currentPage();
+    const page = editorPage();
     const idx = page.lines.findIndex((l) => l.id === lineID);
     if (idx < 0 || page.lines[idx].table) return;
-    checkpoint();
+    checkpointEditor();
     const item = page.lines[idx];
     const nextChecked = !item.checked;
     item.checked = nextChecked;
@@ -1017,17 +1095,17 @@
       if (item.style === 'checklist' && nextChecked) item.completedAt = now;
       else delete item.completedAt;
     }
-    markChanged(true);
+    commitEditor();
     renderAll();
   }
 
   function splitListItem(lineID, selStart, selEnd) {
-    const page = currentPage();
+    const page = editorPage();
     const idx = page.lines.findIndex((l) => l.id === lineID);
     if (idx < 0) return;
     const line = page.lines[idx];
     if (line.style === 'plain') return;
-    checkpoint();
+    checkpointEditor();
 
     if ((line.text || '') === '' && selStart === 0 && selEnd === 0) {
       const inDone = page.showsLaterDivider && isLineDone(line);
@@ -1038,7 +1116,7 @@
         done: inDone,
         completedAt: inDone ? (line.completedAt ?? nowApple()) : undefined
       });
-      markChanged(true);
+      commitEditor();
       renderAll();
       focusLine(line.id, 0);
       return;
@@ -1070,14 +1148,14 @@
     page.lines.splice(idx, 1, leading, trailing);
     if (page.showsLaterDivider) page.lines = orderedLines(page.lines);
     state.editingLineID = trailing.id;
-    markChanged(true);
+    commitEditor();
     renderAll();
     focusLine(trailing.id, 0);
   }
 
   /// Exact symmetric drag drop into (section, indexWithinSection) matching Mac Store.moveLines
   function moveLineTo(lineID, section, indexInSection) {
-    const page = currentPage();
+    const page = editorPage();
     const oldIdx = page.lines.findIndex((l) => l.id === lineID);
     if (oldIdx < 0) return;
 
@@ -1127,27 +1205,27 @@
     ordered.splice(start + clampedOffset, 0, item);
 
     if (JSON.stringify(ordered) === beforeJSON) return;
-    checkpoint();
+    checkpointEditor();
     page.lines = ordered;
-    markChanged(true);
+    commitEditor();
     renderAll();
   }
 
   function deleteLine(lineID) {
-    const page = currentPage();
+    const page = editorPage();
     const idx = page.lines.findIndex((l) => l.id === lineID);
     if (idx < 0) return;
-    checkpoint();
+    checkpointEditor();
     page.lines.splice(idx, 1);
     if (page.lines.length === 0) page.lines.push(makeLine());
     state.editingLineID = null;
     state.editingCell = null;
-    markChanged(true);
+    commitEditor();
     renderAll();
   }
 
   function activeLine() {
-    const page = currentPage();
+    const page = editorPage();
     if (state.editingCell) return page.lines.find((l) => l.id === state.editingCell.lineID) || null;
     if (state.editingLineID) return page.lines.find((l) => l.id === state.editingLineID) || null;
     return page.lines[page.lines.length - 1] || null;
@@ -1156,7 +1234,7 @@
   function toggleHeadingAction() {
     const line = activeLine();
     if (!line || line.table) return;
-    checkpoint();
+    checkpointEditor();
     const text = line.text || '';
     const pos = Math.min(state.lastSelection.start || 0, text.length);
     const start = lineStartOf(text, pos);
@@ -1166,18 +1244,18 @@
     const arr = Array.from(set).sort((a, b) => a - b);
     if (arr.length) line.headingStarts = arr;
     else delete line.headingStarts;
-    markChanged(true);
+    commitEditor();
     renderAll();
     focusLine(line.id, pos);
   }
 
   function toggleFormatAction(format) {
     if (state.editingCell) {
-      const page = currentPage();
+      const page = editorPage();
       const line = page.lines.find((l) => l.id === state.editingCell.lineID);
       const cell = line && line.table && line.table.cells.find((c) => c.id === state.editingCell.cellID);
       if (!cell) return;
-      checkpoint();
+      checkpointEditor();
       if (format === 'bold') {
         cell.isBold = !cell.isBold;
         if (!cell.isBold) delete cell.isBold;
@@ -1187,14 +1265,14 @@
         if (!cell.isStruck) delete cell.isStruck;
         delete cell.strikeOffsets;
       }
-      markChanged(true);
+      commitEditor();
       renderAll();
       return;
     }
 
     const line = activeLine();
     if (!line || line.table) return;
-    checkpoint();
+    checkpointEditor();
     const text = line.text || '';
     const start = Math.min(state.lastSelection.start || 0, text.length);
     const end = Math.min(state.lastSelection.end || 0, text.length);
@@ -1217,7 +1295,7 @@
       line[keyFlag] = !line[keyFlag];
       delete line[keyRanges];
     }
-    markChanged(true);
+    commitEditor();
     renderAll();
     focusLine(line.id, start, end);
   }
@@ -1225,21 +1303,21 @@
   function toggleStyleAction(style) {
     const line = activeLine();
     if (!line || line.table) return;
-    checkpoint();
+    checkpointEditor();
     const nextStyle = line.style === style ? 'plain' : style;
     line.style = nextStyle;
     const inDone = Boolean(line.done);
     line.checked = nextStyle === 'checklist' && (inDone || line.checked);
     if (!isLineDone(line)) delete line.completedAt;
-    if (currentPage().showsLaterDivider) currentPage().lines = orderedLines(currentPage().lines);
-    markChanged(true);
+    if (editorPage().showsLaterDivider) editorPage().lines = orderedLines(editorPage().lines);
+    commitEditor();
     renderAll();
     focusLine(line.id, (line.text || '').length);
   }
 
   function insertTableAction() {
-    const page = currentPage();
-    checkpoint();
+    const page = editorPage();
+    checkpointEditor();
     const anchor = activeLine();
     const anchorIdx = anchor ? page.lines.findIndex((l) => l.id === anchor.id) : -1;
     const inDone = page.showsLaterDivider && anchor && isLineDone(anchor);
@@ -1259,14 +1337,14 @@
     }
     state.editingLineID = null;
     state.editingCell = { lineID: tblLine.id, cellID: tblLine.table.cells[0].id };
-    markChanged(true);
+    commitEditor();
     renderAll();
   }
 
   function toggleGroupsAction() {
-    const page = currentPage();
+    const page = editorPage();
     if (!page.showsLaterDivider) {
-      checkpoint();
+      checkpointEditor();
       const now = nowApple();
       page.showsLaterDivider = true;
       for (const l of page.lines) {
@@ -1276,7 +1354,7 @@
         }
       }
       page.lines = orderedLines(page.lines);
-      markChanged(true);
+      commitEditor();
       renderAll();
       return;
     }
@@ -1291,7 +1369,7 @@
     document.getElementById('m-cancel').onclick = closeModal;
     document.getElementById('m-confirm').onclick = () => {
       closeModal();
-      checkpoint();
+      checkpointEditor();
       for (const l of page.lines) {
         l.later = false;
         if (l.done) {
@@ -1300,7 +1378,7 @@
         }
       }
       page.showsLaterDivider = false;
-      markChanged(true);
+      commitEditor();
       renderAll();
     };
   }
@@ -1308,12 +1386,12 @@
   // --- Table mutations ---
 
   function tableMutate(lineID, fn) {
-    const page = currentPage();
+    const page = editorPage();
     const line = page.lines.find((l) => l.id === lineID);
     if (!line || !line.table) return;
-    checkpoint();
+    checkpointEditor();
     fn(line.table);
-    markChanged(true);
+    commitEditor();
     renderAll();
   }
 
@@ -1482,9 +1560,9 @@
       return;
     }
 
-    const page = currentPage();
+    const page = editorPage();
     const grouped = Boolean(page.showsLaterDivider);
-    const listEl = document.getElementById('note-list');
+    const listEl = drag.originEl.closest('.note-list');
     const children = Array.from(listEl.children).filter((c) => c !== drag.indicatorEl);
 
     let section = 'now';
@@ -1629,28 +1707,50 @@
 
   // --- Rendering ---
 
+  function fixedTabTitle(kind) {
+    return kind === 'nowLater' ? 'Now / Later' : (lang === 'zh' ? '每日记录' : 'Daily Planner');
+  }
+
+  function fixedTabVisible(kind) {
+    return localStorage.getItem(LS_HIDDEN_TABS + '.' + kind) !== 'hidden';
+  }
+
   function refreshTopBar() {
     const key = DailyPlanner.dateKey();
     const time = document.getElementById('today-date');
     time.dateTime = key;
-    time.textContent = DailyPlanner.formatDate(key, lang, window.innerWidth < 365);
-    time.title = DailyPlanner.formatDate(key, lang);
-    const daily = document.getElementById('btn-new-daily');
-    daily.textContent = lang === 'zh' ? '每日记录' : 'Daily Planner';
-    daily.setAttribute('aria-label', (lang === 'zh' ? '新建' : 'New ') + daily.textContent);
-    document.getElementById('btn-new-now').setAttribute('aria-label', lang === 'zh' ? '新建 Now / Later' : 'New Now / Later');
+    time.textContent = new Intl.DateTimeFormat(lang === 'zh' ? 'zh-CN' : 'en-US', {
+      month: 'numeric', day: 'numeric', weekday: window.innerWidth < 365 ? 'short' : 'long'
+    }).format(new Date(key + 'T12:00:00'));
+    time.title = time.textContent;
+    for (const [kind, id] of [['nowLater', 'btn-new-now'], ['dailyPlanner', 'btn-new-daily']]) {
+      const button = document.getElementById(id);
+      const active = fixedPage(kind)?.id === state.payload.currentPageID;
+      button.textContent = fixedTabTitle(kind);
+      button.className = 'page-tab' + (active ? ' active' : '') + (fixedTabVisible(kind) ? '' : ' hidden');
+      button.setAttribute('role', 'tab');
+      button.setAttribute('aria-selected', String(active));
+    }
   }
 
   function renderAll() {
+    ensureVisiblePage();
     refreshTopBar();
     renderTabs();
     const daily = currentPage().pageKind === 'dailyPlanner';
-    for (const id of ['note-list', 'draft-area', 'toolbar']) {
+    for (const id of ['note-list', 'draft-area']) {
       document.getElementById(id).classList.toggle('hidden', daily);
     }
     document.getElementById('daily-editor').classList.toggle('hidden', !daily);
-    if (daily) planner.render();
-    else renderNoteList();
+    if (daily) {
+      const previous = journalNotes;
+      planner.render();
+      // A toolbar action may change the active editor even if the journal form has not changed.
+      if (previous === journalNotes) renderNoteList(journalNotes.element, journalNotes.page);
+    } else {
+      journalNotes = null;
+      renderNoteList();
+    }
     renderTableBar();
     updateUndoButtons();
     updateToolbarActive();
@@ -1659,8 +1759,9 @@
   function updateUndoButtons() {
     const u = document.getElementById('btn-undo');
     const r = document.getElementById('btn-redo');
-    if (u) u.disabled = state.undoStack.length === 0;
-    if (r) r.disabled = state.redoStack.length === 0;
+    const daily = currentPage().pageKind === 'dailyPlanner';
+    if (u) u.disabled = daily ? !planner.canUndo() : state.undoStack.length === 0;
+    if (r) r.disabled = daily ? !planner.canRedo() : state.redoStack.length === 0;
   }
 
   function updateToolbarActive() {
@@ -1672,7 +1773,9 @@
   function renderTabs() {
     const scroll = document.getElementById('tabs-scroll');
     scroll.innerHTML = '';
+    const pinned = new Set(['nowLater', 'dailyPlanner'].map(kind => fixedPage(kind)?.id));
     for (const page of state.payload.pages) {
+      if (pinned.has(page.id)) continue;
       const btn = document.createElement('button');
       const isCurrent = page.id === state.payload.currentPageID;
       btn.className = 'page-tab' + (isCurrent ? ' active' : '');
@@ -1724,9 +1827,7 @@
     el.style.height = Math.max(28, el.scrollHeight) + 'px';
   }
 
-  function renderNoteList() {
-    const listEl = document.getElementById('note-list');
-    const page = currentPage();
+  function renderNoteList(listEl = document.getElementById('note-list'), page = editorPage()) {
     listEl.innerHTML = '';
 
     const lines = page.lines;
@@ -1828,19 +1929,20 @@
         + (line.strike ? ' is-strike' : '');
       ta.rows = 1;
       ta.value = (line.text || '').replace(/\u2028/g, '\n');
-      ta.placeholder = page.lines.length === 1 ? t('startTyping') : '';
+      if (currentPage().pageKind === 'dailyPlanner') ta.setAttribute('aria-label', lang === 'zh' ? '随写备注' : 'Notes');
+      else if (page.lines.length === 1) ta.placeholder = t('startTyping');
       ta.dataset.lineId = line.id;
 
       let typedCheckpoint = false;
       ta.addEventListener('input', () => {
         if (!typedCheckpoint) {
-          checkpoint();
+          checkpointEditor();
           typedCheckpoint = true;
         }
         shiftLineFormatting(line, ta.value);
         autoSizeTextarea(ta);
         state.lastSelection = { start: ta.selectionStart, end: ta.selectionEnd };
-        markChanged(true);
+        commitEditor();
       });
       const recordSel = () => {
         state.lastSelection = { start: ta.selectionStart, end: ta.selectionEnd };
@@ -1871,8 +1973,9 @@
     } else {
       const display = document.createElement('div');
       const isEmpty = !(line.text || '');
-      display.className = 'line-display' + (isEmpty && page.lines.length === 1 ? ' placeholder' : '');
-      if (isEmpty && page.lines.length === 1) {
+      const hint = currentPage().pageKind !== 'dailyPlanner' && isEmpty && page.lines.length === 1;
+      display.className = 'line-display' + (hint ? ' placeholder' : '');
+      if (hint) {
         display.textContent = t('startTyping');
       } else if (!isEmpty) {
         display.appendChild(renderRichLine(line));
@@ -1952,13 +2055,13 @@
           ta.value = cell.text || '';
           let cellCk = false;
           ta.addEventListener('input', () => {
-            if (!cellCk) { checkpoint(); cellCk = true; }
+            if (!cellCk) { checkpointEditor(); cellCk = true; }
             cell.text = ta.value;
             delete cell.boldOffsets;
             delete cell.strikeOffsets;
             ta.style.height = 'auto';
             ta.style.height = Math.max(22, ta.scrollHeight) + 'px';
-            markChanged(true);
+            commitEditor();
           });
           td.appendChild(ta);
           requestAnimationFrame(() => {
@@ -1993,7 +2096,7 @@
       bar.classList.add('hidden');
       return;
     }
-    const page = currentPage();
+    const page = editorPage();
     const line = page.lines.find((l) => l.id === state.editingCell.lineID);
     const cell = line && line.table && line.table.cells.find((c) => c.id === state.editingCell.cellID);
     if (!line || !cell) {
@@ -2100,6 +2203,7 @@
       <p class="modal-desc">${statusText}</p>
       <div class="sheet-list">
         ${state.config ? `<button class="sheet-item" id="s-sync"><span>${t('syncNow')}</span><span>↻</span></button>` : ''}
+        ${['nowLater', 'dailyPlanner'].map(kind => `<button class="sheet-item" data-show-tab="${kind}" role="switch" aria-checked="${fixedTabVisible(kind)}"><span>${fixedTabTitle(kind)}</span><span aria-hidden="true">${fixedTabVisible(kind) ? '✓' : '○'}</span></button>`).join('')}
         <button class="sheet-item" id="s-lang"><span>${t('language')}</span><span>${lang === 'zh' ? '简体中文' : 'English'}</span></button>
         <button class="sheet-item" id="s-pair"><span>${t('rePair')}</span><span>›</span></button>
         ${state.config ? `<button class="sheet-item danger" id="s-disconnect"><span>${t('disconnect')}</span></button>` : ''}
@@ -2108,6 +2212,17 @@
         <button class="btn" id="s-close">${t('close')}</button>
       </div>
     `);
+    document.querySelectorAll('[data-show-tab]').forEach(button => {
+      button.onclick = () => {
+        const kind = button.dataset.showTab;
+        const hide = fixedTabVisible(kind);
+        if (hide) localStorage.setItem(LS_HIDDEN_TABS + '.' + kind, 'hidden');
+        else localStorage.removeItem(LS_HIDDEN_TABS + '.' + kind);
+        ensureVisiblePage();
+        renderAll();
+        openSettingsModal();
+      };
+    });
     if (state.config) {
       document.getElementById('s-sync').onclick = () => { closeModal(); syncWithCloud(true); };
       document.getElementById('s-disconnect').onclick = () => {
@@ -2184,8 +2299,8 @@
       if (state.waitForEditor) { state.waitForEditor = false; schedulePush(); }
     });
     document.getElementById('btn-add-page').onclick = () => addPage();
-    document.getElementById('btn-new-daily').onclick = () => addPage('dailyPlanner');
-    document.getElementById('btn-new-now').onclick = () => addPage('nowLater');
+    document.getElementById('btn-new-daily').onclick = () => openFixedPage('dailyPlanner');
+    document.getElementById('btn-new-now').onclick = () => openFixedPage('nowLater');
     document.getElementById('btn-settings').onclick = openSettingsModal;
 
     document.getElementById('modal-backdrop').onclick = (e) => {
@@ -2222,7 +2337,13 @@
     document.getElementById('toolbar').addEventListener('click', (e) => {
       const btn = e.target.closest('button[data-action]');
       if (!btn || btn.disabled) return;
-      switch (btn.dataset.action) {
+      const action = btn.dataset.action;
+      if (currentPage().pageKind === 'dailyPlanner') {
+        if (action === 'undo' || action === 'redo') { planner.history(action); return; }
+        if (document.activeElement?.closest('#daily-editor textarea') && !document.activeElement.closest('.daily-notes')) return;
+        if (!journalNotes || journalNotes.pageID !== currentPage().id) return;
+      }
+      switch (action) {
         case 'heading': toggleHeadingAction(); break;
         case 'bold': toggleFormatAction('bold'); break;
         case 'strike': toggleFormatAction('strike'); break;

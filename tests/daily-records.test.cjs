@@ -4,7 +4,7 @@ const path = require('node:path');
 const { test } = require('node:test');
 const vm = require('node:vm');
 const source = readFileSync(path.join(__dirname, '..', 'daily-planner.js'), 'utf8');
-const { dayFor, mergeRecords } = vm.runInNewContext(source + '\nDailyPlanner');
+const { dayFor, mergeRecords, usableNoteLines, notesText, meaningful } = vm.runInNewContext(source + '\nDailyPlanner');
 const plain = value => JSON.parse(JSON.stringify(value));
 const prior = '2026-11-28', broken = '2026-11-29', today = '2026-11-30';
 const taskID = '11111111-1111-4111-8111-111111111111';
@@ -65,4 +65,25 @@ test('a timestamp tie between valid records still resolves to the remote copy', 
   const remote = record(today, 'cloud');
   const local = record(today, 'device');
   assert.deepEqual(plain(mergeRecords({ [today]: local }, { [today]: remote }))[today], remote);
+});
+
+test('formatted note rows round-trip with a plain-text projection, including empty and merged table cells', () => {
+  const noteLines = [
+    { id: taskID, text: 'daily', style: 'plain', headingStarts: [0], boldRanges: [[0, 2]] },
+    { id: '22222222-2222-4222-8222-222222222222', text: '', style: 'plain',
+      table: { rowHeights: [30, 30], columnWidths: [88, 88], cells: [
+        { row: 0, column: 0, rowSpan: 1, columnSpan: 2, text: 'merged' },
+        { row: 1, column: 0, rowSpan: 1, columnSpan: 1, text: 'left' },
+        { row: 1, column: 1, rowSpan: 1, columnSpan: 1, text: '' }
+      ] } }
+  ];
+  const day = { ...record(today, 'task').day, notes: 'daily\nmerged\t\nleft\t', noteLines };
+  assert.equal(notesText(noteLines), day.notes);
+  assert.equal(usableNoteLines(day), true);
+  assert.deepEqual(plain(meaningful(day)).noteLines, noteLines);
+  const legacy = { ...day, notes: 'new text from an older phone' };
+  assert.equal(usableNoteLines(legacy), false);
+  assert.equal(meaningful(legacy).noteLines, undefined);
+  assert.equal(meaningful(legacy).notes, legacy.notes);
+  assert.equal(dayFor({dailyRecords: {[today]: {day, updatedAt: 5}}}, '2026-12-01').noteLines, undefined);
 });

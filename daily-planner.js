@@ -71,9 +71,13 @@ const DailyPlanner = (() => {
 
   function meaningful(day) {
     const interval = item => item.startMinute != null || item.endMinute != null || item.text.trim();
-    return { ...day, tasks: day.tasks.filter(item => item.done || item.text.trim()),
-      planned: day.planned.filter(interval), actual: day.actual.filter(interval),
-      notes: day.notes.trim() ? day.notes : '' };
+    const clean = { ...day, tasks: day.tasks.filter(item => item.done || item.text.trim()),
+      planned: day.planned.filter(interval), actual: day.actual.filter(interval) };
+    if (!usableNoteLines(day)) {
+      delete clean.noteLines;
+      if (!day.notes.trim()) clean.notes = '';
+    }
+    return clean;
   }
 
   function plainText(day, lang) {
@@ -93,12 +97,37 @@ const DailyPlanner = (() => {
       section(zh ? '随写' : 'Notes', clean.notes ? [clean.notes] : [])].join('\n\n') + '\n';
   }
 
-  function editor({ page, lang, uuid, stamp, save, modal, close, serialize }) {
+  function notesText(lines) {
+    return lines.map(line => {
+      if (!line.table) return line.text;
+      const table = line.table;
+      const cells = new Map(table.cells.map(cell => [cell.row + '/' + cell.column, cell.text]));
+      return table.rowHeights.map((_, r) => table.columnWidths.map((_, c) => cells.get(r + '/' + c) || '').join('\t')).join('\n');
+    }).join('\n');
+  }
+
+  function usableNoteLines(day) {
+    const lines = day.noteLines;
+    if (!Array.isArray(lines) || !lines.length) return false;
+    const ids = new Set();
+    for (const line of lines) {
+      if (!line || !uuidPattern.test(line.id) || ids.has(line.id.toUpperCase()) || typeof line.text !== 'string') return false;
+      ids.add(line.id.toUpperCase());
+      if (line.table && (!Array.isArray(line.table.rowHeights) || !Array.isArray(line.table.columnWidths) ||
+          !Array.isArray(line.table.cells) || !line.table.cells.every(cell => cell && typeof cell.text === 'string'))) return false;
+    }
+    return notesText(lines) === day.notes;
+  }
+
+  function editor({ page, lang, uuid, stamp, save, modal, close, serialize, mountNotes, historyChanged }) {
     let selected = null;
     let snapshot = null;
     let lastToday = dateKey();
     let updateDates = null;
     const drafts = new Map();
+    const histories = new Map();
+    let activeHistory = null;
+    let restore = null;
     const label = (zh, en) => lang() === 'zh' ? zh : en;
     function element(tag, classes, text) {
       const node = document.createElement(tag);
@@ -121,6 +150,7 @@ const DailyPlanner = (() => {
       const signature = serialize(base);
       let draft = drafts.get(id);
       if (!draft || draft.signature !== signature) {
+        if (draft) histories.delete(id);
         draft = { day: { ...base }, signature };
         drafts.set(id, draft);
       }
@@ -147,14 +177,24 @@ const DailyPlanner = (() => {
       for (const group of ['tasks', 'planned', 'actual']) {
         if (!day[group].length) day[group].push(makeItem(group));
       }
-      function commit(change) {
+      const historyKey = owner.id + '/' + key;
+      if (!histories.has(historyKey)) histories.set(historyKey, { undo: [], redo: [] });
+      activeHistory = histories.get(historyKey);
+      function commit(change, restoring = false) {
         const current = page();
         if (current.id !== owner.id || current.pageKind !== 'dailyPlanner' || !host.isConnected ||
             session(current, key) !== draft) return false;
-        const original = serialize(meaningful(day));
+        const previous = meaningful(day);
+        const original = serialize(previous);
         change(day);
         const clean = meaningful(day);
         if (serialize(clean) !== original) {
+          if (!restoring) {
+            activeHistory.undo.push(JSON.parse(original));
+            if (activeHistory.undo.length > 60) activeHistory.undo.shift();
+            activeHistory.redo = [];
+            historyChanged();
+          }
           if (current.title) clean.pageTitle = current.title;
           const old = current.dailyRecords?.[key];
           current.dailyRecords = recordMap(current.dailyRecords);
@@ -168,12 +208,24 @@ const DailyPlanner = (() => {
         snapshot = serialize([owner.id, key, today, day, lang()]);
         return true;
       }
-      function textArea(value, hint, focusKey, changed, multiline = false) {
+      restore = action => {
+        const from = activeHistory[action];
+        if (!from.length) return;
+        const before = from.pop();
+        const opposite = action === 'undo' ? 'redo' : 'undo';
+        activeHistory[opposite].push(copy(meaningful(day)));
+        commit(day => {
+          delete day.noteLines;
+          Object.assign(day, copy(before));
+        }, true);
+        render(true);
+        historyChanged();
+      };
+      function textArea(value, accessibleName, focusKey, changed, multiline = false) {
         const input = element('textarea', 'daily-input' + (multiline ? ' daily-notes' : ''));
         input.rows = multiline ? 4 : 1;
         input.value = value;
-        input.placeholder = hint;
-        input.setAttribute('aria-label', hint);
+        input.setAttribute('aria-label', accessibleName);
         input.dataset.focus = focusKey;
         function fit() { input.style.height = 'auto'; input.style.height = input.scrollHeight + 'px'; }
         input.oninput = () => { changed(input.value); fit(); };
@@ -267,6 +319,30 @@ const DailyPlanner = (() => {
         mark.onpointerup = event => end(event, false);
         mark.onpointercancel = event => end(event, true);
         const input = textArea(item.text, label('待办事项', 'Task'), item.id, text => commit(() => { item.text = text; }));
+        function continueTask(event) {
+          if (event.isComposing || event.keyCode === 229) return;
+          event.preventDefault();
+          const next = makeItem('tasks');
+          const before = input.value.slice(0, input.selectionStart);
+          next.text = input.value.slice(input.selectionEnd);
+          if (!commit(day => {
+            const index = day.tasks.indexOf(item);
+            if (index < 0) return;
+            item.text = before;
+            day.tasks.splice(index + 1, 0, next);
+          })) return;
+          render(true);
+          focusField(next.id)?.setSelectionRange(0, 0);
+        }
+        let softReturn = false;
+        input.onkeydown = event => {
+          softReturn = event.key === 'Enter' && event.shiftKey;
+          if (event.key === 'Enter' && !softReturn) continueTask(event);
+        };
+        input.onbeforeinput = event => {
+          if (!softReturn && ['insertParagraph', 'insertLineBreak'].includes(event.inputType)) continueTask(event);
+          softReturn = false;
+        };
         row.append(mark, input, remove('tasks', item));
         return row;
       }
@@ -278,18 +354,30 @@ const DailyPlanner = (() => {
         for (const item of day[group]) {
           const row = element('div', 'daily-interval');
           const times = element('div', 'daily-times');
-          for (const prop of ['startMinute', 'endMinute']) {
-            if (prop === 'endMinute') times.append(element('span', '', '–'));
-            const name = prop === 'startMinute' ? label('开始时间', 'Start time') : label('结束时间', 'End time');
-            const time = button('daily-time', item[prop] == null ? '--:--' : clock(item[prop]), name, () => {
-              const matches = () => page().id === owner.id && (selected?.key === key || dateKey() === key);
-              pickTime(name, item[prop], value => {
-                if (!matches()) return;
-                commit(() => { if (value == null) delete item[prop]; else item[prop] = value; });
+          const empty = item.startMinute == null && item.endMinute == null;
+          const endpoints = empty ? ['startMinute'] : ['startMinute', 'endMinute'];
+          for (const prop of endpoints) {
+            if (prop === 'endMinute') times.append(element('span', 'daily-time-separator', '–'));
+            const name = empty ? label('设置时段', 'Set time range') : prop === 'startMinute'
+              ? label('开始时间', 'Start time') : label('结束时间', 'End time');
+            const time = button('daily-time', item[prop] == null ? '' : clock(item[prop]), name, () => {
+              pickTime(item, prop, changes => {
+                if (page().id !== owner.id || (selected?.key !== key && dateKey() !== key)) return;
+                commit(() => {
+                  for (const [endpoint, minute] of Object.entries(changes)) {
+                    if (minute == null) delete item[endpoint];
+                    else item[endpoint] = minute;
+                  }
+                });
                 render(true);
               }, modal, close, label);
             });
             time.dataset.endpoint = prop;
+            if (item[prop] == null) {
+              const icon = element('span', 'daily-clock-icon');
+              icon.setAttribute('aria-hidden', 'true');
+              time.append(icon);
+            }
             times.append(time);
           }
           times.append(remove(group, item));
@@ -301,7 +389,17 @@ const DailyPlanner = (() => {
       }
       host.append(columns);
       const notes = section('notes', label('随写', 'Notes'));
-      notes.append(textArea(day.notes, label('随写备注', 'Write a note'), 'notes', text => commit(day => { day.notes = text; }), true));
+      const noteList = element('div', 'daily-notes note-list');
+      notes.append(noteList);
+      mountNotes(noteList, key, day, lines => commit(day => {
+        const text = notesText(lines);
+        day.notes = text;
+        const first = lines[0];
+        if (lines.length === 1 && !text && !first.table && first.style === 'plain' && !first.bold &&
+            !first.strike && !first.headingStarts?.length && !first.boldRanges?.length && !first.strikeRanges?.length) {
+          delete day.noteLines;
+        } else day.noteLines = copy(lines);
+      }));
       host.append(notes);
       const history = element('label', 'daily-history');
       history.append(element('span', '', label('每日文档', 'Daily archive')));
@@ -310,7 +408,10 @@ const DailyPlanner = (() => {
       host.append(history);
       function updateArchive() {
         const keys = [today, ...savedDates(page().dailyRecords).filter(id => id !== today).sort().reverse()];
-        dates.replaceChildren(...keys.map(date => new Option((date === today ? label('今天 · ', 'Today · ') : '') + date, date)));
+        dates.replaceChildren(...keys.map(date => {
+          const value = date.startsWith(today.slice(0, 4) + '-') ? date.slice(5) : date;
+          return new Option((date === today ? label('今天 · ', 'Today · ') : '') + value, date);
+        }));
         dates.value = key;
       }
       updateDates = updateArchive;
@@ -326,42 +427,70 @@ const DailyPlanner = (() => {
         if (input && selection) input.setSelectionRange(...selection);
       }
     }
-    return { render, editingChanged(next) {
+    return { render, canUndo: () => Boolean(activeHistory?.undo.length),
+      canRedo: () => Boolean(activeHistory?.redo.length), history: action => restore?.(action),
+      editingChanged(next) {
       const owner = page();
       if (!document.activeElement?.closest('#daily-editor textarea')) return false;
       if (!next || owner.id !== next.id || next.pageKind !== 'dailyPlanner') return true;
       const key = selected?.pageID === owner.id ? selected.key : dateKey();
       return serialize(dayFor(owner, key)) !== serialize(dayFor(next, key));
     }, tick() { const now = dateKey(); if (now === lastToday) return false; lastToday = now; return true; },
-      reset() { selected = null; snapshot = null; } };
+      reset() { selected = null; snapshot = null; activeHistory = null; restore = null; } };
   }
 
-  function pickTime(title, minute, change, modal, close, label) {
-    modal('<h3 class="modal-title" id="daily-time-title"></h3><div class="daily-clock-picker"></div><div class="btn-row" id="daily-clock-actions"></div>');
-    document.getElementById('daily-time-title').textContent = title;
+  function pickTime(item, initial, change, modal, close, label) {
+    modal('<div class="daily-clock-endpoints" role="group"></div><div class="daily-clock-picker"></div><div class="btn-row" id="daily-clock-actions"></div>');
+    const endpoints = document.querySelector('.daily-clock-endpoints');
+    endpoints.setAttribute('aria-label', label('时段', 'Time range'));
     const container = document.querySelector('.daily-clock-picker');
-    const now = new Date();
     const selects = [24, 60].map((length, index) => {
       const select = document.createElement('select');
       select.setAttribute('aria-label', index ? label('分钟', 'Minute') : label('小时', 'Hour'));
       for (let n = 0; n < length; n++) select.add(new Option(pad(n), String(n)));
-      select.value = String(minute == null ? (index ? now.getMinutes() : now.getHours()) : (index ? minute % 60 : Math.floor(minute / 60)));
       if (index) container.append(':');
       container.append(select);
       return select;
     });
+    const tabs = {};
+    const changes = {};
+    let active;
+    const now = new Date();
+    const currentMinute = now.getHours() * 60 + now.getMinutes();
+    const readMinute = () => Number(selects[0].value) * 60 + Number(selects[1].value);
+    function activate(endpoint) {
+      active = endpoint;
+      const minute = changes[endpoint] ?? item[endpoint] ?? currentMinute;
+      selects[0].value = String(Math.floor(minute / 60));
+      selects[1].value = String(minute % 60);
+      for (const [key, tab] of Object.entries(tabs)) tab.setAttribute('aria-pressed', String(key === active));
+    }
+    for (const [endpoint, title] of [['startMinute', label('开始时间', 'Start time')], ['endMinute', label('结束时间', 'End time')]]) {
+      const tab = document.createElement('button');
+      tab.type = 'button';
+      tab.textContent = title;
+      tab.dataset.clockEndpoint = endpoint;
+      tab.onclick = () => activate(endpoint);
+      tabs[endpoint] = tab;
+      endpoints.append(tab);
+    }
+    activate(initial);
+    for (const select of selects) select.onchange = () => { changes[active] = readMinute(); };
     const actions = document.getElementById('daily-clock-actions');
     for (const [action, text] of [['clear', label('清除', 'Clear')], ['cancel', label('取消', 'Cancel')], ['save', label('确定', 'Set')]]) {
       const button = document.createElement('button');
+      button.type = 'button';
       button.className = 'btn' + (action === 'save' ? ' primary' : '');
       button.textContent = text;
       button.dataset.clock = action;
       button.onclick = () => {
         close();
-        if (action !== 'cancel') change(action === 'clear' ? null : Number(selects[0].value) * 60 + Number(selects[1].value));
+        if (action === 'cancel') return;
+        changes[active] = action === 'clear' ? null : readMinute();
+        change(changes);
       };
       actions.append(button);
     }
   }
-  return { editor, dateKey, formatDate, mergeRecords, dayFor, meaningful, plainText };
+  return { editor, dateKey, formatDate, mergeRecords, dayFor, meaningful, plainText, usableNoteLines, notesText };
 })();
