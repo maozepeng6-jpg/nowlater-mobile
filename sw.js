@@ -1,9 +1,10 @@
-const CACHE_NAME = 'nowlater-pwa-v4';
+const CACHE_NAME = 'nowlater-pwa-v5';
 const SHELL_ASSETS = [
   './',
   './index.html',
-  './styles.css?v=4',
-  './app.js?v=4',
+  './styles.css?v=5',
+  './app.js?v=5',
+  './daily-planner.js?v=5',
   './manifest.webmanifest',
   './icons/icon-180.png',
   './icons/icon-192.png',

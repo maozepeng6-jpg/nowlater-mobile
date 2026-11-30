@@ -11,12 +11,19 @@
   <link rel="manifest" href="./manifest.webmanifest" />
   <link rel="apple-touch-icon" sizes="180x180" href="./icons/icon-180.png" />
   <link rel="icon" type="image/png" href="./icons/icon-192.png" />
-  <link rel="stylesheet" href="./styles.css?v=4" />
+  <link rel="stylesheet" href="./styles.css?v=5" />
 </head>
 <body>
   <div id="app" class="app-shell">
     <!-- Top Dynamic-Island-aligned Crisp Black Header -->
     <header class="top-header">
+      <div class="planner-topbar">
+        <div class="planner-types">
+          <button type="button" id="btn-new-now">Now / Later</button>
+          <button type="button" id="btn-new-daily"></button>
+        </div>
+        <time id="today-date"></time>
+      </div>
       <div class="island-bar">
         <div class="tabs-wrap" id="tabs-wrap">
           <div class="tabs-scroll" id="tabs-scroll" role="tablist"></div>
@@ -40,6 +47,7 @@
 
     <!-- Main Note Surface -->
     <main class="note-surface" id="note-surface">
+      <div id="daily-editor" class="hidden"></div>
       <div class="note-list" id="note-list"></div>
       <div class="draft-area" id="draft-area"></div>
     </main>
@@ -64,9 +72,6 @@
       <button class="tool-btn" data-action="table" title="插入表格">
         <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18M3 15h18M9 4v16M15 4v16"/></svg>
       </button>
-      <button class="tool-btn tool-nl" data-action="groups" title="Now / Later / Done">
-        <span class="nl-badge"><span class="nl-n">N</span><span class="nl-slash">/</span><span class="nl-l">L</span></span>
-      </button>
       <span class="tool-sep" aria-hidden="true"></span>
       <button class="tool-btn" data-action="undo" id="btn-undo" title="撤销" aria-label="撤销">
         <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7v6h6"/><path d="M21 17a9 9 0 0 0-9-9 9 9 0 0 0-6 2.3L3 13"/></svg>
@@ -85,6 +90,7 @@
   <!-- Toast -->
   <div id="toast" class="toast hidden"></div>
 
-  <script src="./app.js?v=4"></script>
+  <script src="./daily-planner.js?v=5"></script>
+  <script src="./app.js?v=5"></script>
 </body>
 </html>

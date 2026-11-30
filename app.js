@@ -549,7 +549,13 @@
       else candidate = lp || rp;
       if (!candidate) continue;
       if (mergedDeleted[id] != null && mergedDeleted[id] > (candidate.updatedAt || 0)) continue;
-      mergedPages.push(normalizePage(JSON.parse(JSON.stringify(candidate))));
+      const page = normalizePage(JSON.parse(JSON.stringify(candidate)));
+      const knownKinds = ['dailyPlanner', 'note', 'nowLater'];
+      const other = candidate === lp ? rp : lp;
+      if (!knownKinds.includes(page.pageKind) && knownKinds.includes(other?.pageKind)) page.pageKind = other.pageKind;
+      const records = DailyPlanner.mergeRecords(lp?.dailyRecords, rp?.dailyRecords);
+      if (Object.keys(records).length) page.dailyRecords = records;
+      mergedPages.push(page);
     }
 
     if (mergedPages.length === 0) mergedPages.push(makePage());
@@ -597,6 +603,11 @@
     isSyncing: false,
     suppressClickUntil: 0
   };
+
+  const planner = DailyPlanner.editor({
+    page: currentPage, lang: () => lang, uuid, stamp: stampAfter,
+    save: () => markChanged(false), modal: openModal, close: closeModal, serialize: canonicalStringify
+  });
 
   function loadConfig() {
     try {
@@ -770,12 +781,22 @@
 
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const etag = res.headers.get('ETag');
-      if (etag) state.lastETag = etag;
       const json = await res.json();
-      const file = json.files && json.files['pages.json'];
+      if (!json.files || typeof json.files !== 'object') throw new Error('Invalid Gist response');
+      const file = json.files['pages.json'];
       let remotePayload = null;
-      if (file && typeof file.content === 'string') {
-        const trimmed = file.content.trim();
+      if (file) {
+        let content = file.content;
+        if (file.truncated || typeof content !== 'string') {
+          const raw = new URL(file.raw_url);
+          if (raw.protocol !== 'https:' || raw.hostname !== 'gist.githubusercontent.com' ||
+              !raw.pathname.split('/').includes(gistID)) throw new Error('Invalid raw Gist URL');
+          const full = await fetch(raw, { cache: 'no-store', credentials: 'omit', referrerPolicy: 'no-referrer' });
+          if (!full.ok) throw new Error('Cannot read full pages.json');
+          content = await full.text();
+        }
+        const trimmed = content.trim();
+        if (!trimmed) throw new Error('Empty pages.json');
         if (trimmed && trimmed !== '{}') {
           const parsed = JSON.parse(trimmed);
           if (!parsed || !Array.isArray(parsed.pages) || !parsed.pages.length) {
@@ -788,6 +809,10 @@
       if (remotePayload) {
         pruneExpiredDone(remotePayload.pages);
         const { merged, localChanged, remoteNeedsPush } = mergePayloads(state.payload, remotePayload);
+        if (localChanged && planner.editingChanged(merged.pages.find(p => p.id === merged.currentPageID))) {
+          state.waitForEditor = true;
+          return;
+        }
         if (localChanged) {
           state.payload = merged;
           persistLocal();
@@ -795,6 +820,8 @@
         }
         if (remoteNeedsPush || forcePush || state.dirty) {
           await pushToGist(gistID, headers, merged);
+        } else {
+          state.lastETag = etag;
         }
       } else {
         await pushToGist(gistID, headers, state.payload);
@@ -824,42 +851,49 @@
     if (Object.keys(del).length) clean.deletedPages = del;
     if (payload.pageOrderUpdatedAt != null) clean.pageOrderUpdatedAt = payload.pageOrderUpdatedAt;
 
+    const body = JSON.stringify({ files: { 'pages.json': { content: JSON.stringify(canonicalValue(clean)) } } });
     const res = await fetch(`https://api.github.com/gists/${encodeURIComponent(gistID)}`, {
       method: 'PATCH',
       headers: { ...headers, 'Content-Type': 'application/json' },
-      keepalive: true,
-      body: JSON.stringify({
-        files: {
-          'pages.json': { content: JSON.stringify(canonicalValue(clean), null, 2) }
-        }
-      })
+      keepalive: new Blob([body]).size < 60000,
+      body
     });
     updateClockOffsetFromResponse(res);
     if (!res.ok) throw new Error(`PATCH HTTP ${res.status}`);
-    const etag = res.headers.get('ETag');
-    if (etag) state.lastETag = etag;
+    state.lastETag = res.headers.get('ETag');
   }
 
   // --- Mutations ---
 
-  function addPage() {
+  function addPage(kind = 'note') {
     checkpoint();
     const reserved = new Set(state.payload.pages.map((p) => p.untitledNumber).filter(Boolean));
     let n = 1;
     while (reserved.has(n)) n++;
     const page = makePage({ untitledNumber: n });
+    if (kind !== 'note') {
+      const base = kind === 'dailyPlanner' ? (lang === 'zh' ? '每日记录' : 'Daily Planner') : 'Now / Later';
+      const titles = new Set(state.payload.pages.map(p => p.title));
+      let suffix = 2;
+      page.title = base;
+      while (titles.has(page.title)) page.title = base + ' ' + suffix++;
+      if (kind === 'dailyPlanner') page.pageKind = kind;
+      else page.showsLaterDivider = true;
+    }
+    planner.reset();
     state.payload.pages.push(page);
     state.payload.currentPageID = page.id;
     state.payload.pageOrderUpdatedAt = nowApple();
-    state.editingLineID = page.lines[0].id;
+    state.editingLineID = kind === 'note' ? page.lines[0].id : null;
     state.editingCell = null;
     markChanged(false);
     renderAll();
-    focusLine(page.lines[0].id, 0);
+    if (kind === 'note') focusLine(page.lines[0].id, 0);
   }
 
   function selectPage(id) {
     if (state.payload.currentPageID === id) return;
+    planner.reset();
     state.payload.currentPageID = id;
     state.editingLineID = null;
     state.editingCell = null;
@@ -1595,9 +1629,28 @@
 
   // --- Rendering ---
 
+  function refreshTopBar() {
+    const key = DailyPlanner.dateKey();
+    const time = document.getElementById('today-date');
+    time.dateTime = key;
+    time.textContent = DailyPlanner.formatDate(key, lang, window.innerWidth < 365);
+    time.title = DailyPlanner.formatDate(key, lang);
+    const daily = document.getElementById('btn-new-daily');
+    daily.textContent = lang === 'zh' ? '每日记录' : 'Daily Planner';
+    daily.setAttribute('aria-label', (lang === 'zh' ? '新建' : 'New ') + daily.textContent);
+    document.getElementById('btn-new-now').setAttribute('aria-label', lang === 'zh' ? '新建 Now / Later' : 'New Now / Later');
+  }
+
   function renderAll() {
+    refreshTopBar();
     renderTabs();
-    renderNoteList();
+    const daily = currentPage().pageKind === 'dailyPlanner';
+    for (const id of ['note-list', 'draft-area', 'toolbar']) {
+      document.getElementById(id).classList.toggle('hidden', daily);
+    }
+    document.getElementById('daily-editor').classList.toggle('hidden', !daily);
+    if (daily) planner.render();
+    else renderNoteList();
     renderTableBar();
     updateUndoButtons();
     updateToolbarActive();
@@ -2079,8 +2132,9 @@
     openModal(`
       <h3 class="modal-title">${t('pageActions')}</h3>
       <label class="field-label">${t('rename')}</label>
-      <input id="page-title-input" class="field-input" type="text" value="${(page.title || '').replace(/"/g, '&quot;')}" placeholder="${pageDisplayTitle(page)}" />
+      <input id="page-title-input" class="field-input" type="text" />
       <div class="sheet-list">
+        ${page.pageKind === 'dailyPlanner' || page.showsLaterDivider ? `<button class="sheet-item" id="p-plain">${lang === 'zh' ? '取消页面类型' : 'Convert to plain note'}</button>` : ''}
         ${idx > 0 ? `<button class="sheet-item" id="p-left"><span>${t('moveLeft')}</span><span>←</span></button>` : ''}
         ${idx < state.payload.pages.length - 1 ? `<button class="sheet-item" id="p-right"><span>${t('moveRight')}</span><span>→</span></button>` : ''}
         <button class="sheet-item danger" id="p-del"><span>${t('deletePage')}</span></button>
@@ -2090,6 +2144,29 @@
         <button class="btn primary" id="p-save">${t('save')}</button>
       </div>
     `);
+    const title = document.getElementById('page-title-input');
+    title.value = page.title || '';
+    title.placeholder = pageDisplayTitle(page);
+    const plain = document.getElementById('p-plain');
+    if (plain) plain.onclick = () => {
+      closeModal();
+      const active = currentPage();
+      if (active.id !== page.id) return;
+      if (active.pageKind !== 'dailyPlanner') { toggleGroupsAction(); return; }
+      checkpoint();
+      const day = DailyPlanner.meaningful(DailyPlanner.dayFor(active, DailyPlanner.dateKey()));
+      if (day.tasks.length || day.planned.length || day.actual.length || day.notes) {
+        const summary = makeLine({ text: DailyPlanner.plainText(day, lang) });
+        if (active.lines.length === 1 && !active.lines[0].text && !active.lines[0].table && active.lines[0].style === 'plain') {
+          active.lines = [summary];
+        } else active.lines.unshift(summary);
+      }
+      active.pageKind = 'note';
+      active.showsLaterDivider = false;
+      planner.reset();
+      markChanged();
+      renderAll();
+    };
     if (idx > 0) document.getElementById('p-left').onclick = () => { movePageBy(page.id, -1); closeModal(); };
     if (idx < state.payload.pages.length - 1) document.getElementById('p-right').onclick = () => { movePageBy(page.id, 1); closeModal(); };
     document.getElementById('p-del').onclick = () => { closeModal(); deletePage(page.id); };
@@ -2103,7 +2180,12 @@
   // --- Wire Events & VisualViewport keyboard lock ---
 
   function wireUI() {
-    document.getElementById('btn-add-page').onclick = addPage;
+    document.getElementById('daily-editor').addEventListener('focusout', () => {
+      if (state.waitForEditor) { state.waitForEditor = false; schedulePush(); }
+    });
+    document.getElementById('btn-add-page').onclick = () => addPage();
+    document.getElementById('btn-new-daily').onclick = () => addPage('dailyPlanner');
+    document.getElementById('btn-new-now').onclick = () => addPage('nowLater');
     document.getElementById('btn-settings').onclick = openSettingsModal;
 
     document.getElementById('modal-backdrop').onclick = (e) => {
@@ -2177,7 +2259,10 @@
     }
 
     document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'visible') syncWithCloud(false);
+      if (document.visibilityState === 'visible') {
+        if (planner.tick()) renderAll();
+        syncWithCloud(false);
+      }
       else if (state.dirty) syncWithCloud(true);
     });
     window.addEventListener('pagehide', () => {
@@ -2185,6 +2270,7 @@
     });
     window.addEventListener('online', () => syncWithCloud(state.dirty));
     setInterval(() => {
+      if (document.visibilityState === 'visible' && planner.tick()) renderAll();
       if (document.visibilityState === 'visible' && !state.editingLineID && !state.editingCell && !drag.active) {
         syncWithCloud(false);
       }

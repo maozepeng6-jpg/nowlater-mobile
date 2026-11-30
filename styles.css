@@ -723,3 +723,77 @@ html, body {
 .hidden {
   display: none !important;
 }
+
+/* Daily planner */
+.planner-topbar, .planner-types, .daily-section-heading, .daily-times, .daily-history {
+  display: flex;
+  align-items: center;
+}
+.planner-topbar {
+  justify-content: space-between;
+  gap: 8px;
+  margin: -9px 2px 8px;
+  color: var(--text-muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.planner-types { gap: 5px; }
+.planner-types button, .daily-action, .daily-time {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.planner-types button { min-height: 32px; padding: 0 7px; border-radius: 6px; }
+.planner-types button:active, .daily-action:active, .daily-time:active { background: var(--pill-active); }
+#today-date { text-align: right; }
+#daily-editor { padding: 0 12px 24px; color-scheme: dark; }
+.daily-section { min-width: 0; margin: 0 0 18px; }
+.daily-section-heading {
+  justify-content: space-between;
+  min-height: 36px;
+  gap: 4px;
+  border-bottom: 1px solid var(--border);
+}
+.daily-section-heading h2 { line-height: 1.4; font-size: 16px; font-weight: 650; margin: 0; }
+.daily-action {
+  flex: 0 0 32px; min-height: 32px; font-size: 20px;
+  font-weight: 400; color: var(--text-muted);
+}
+.daily-remove { flex-basis: 23px; font-size: 17px; margin-left: auto; }
+.daily-task { display: flex; align-items: flex-start; gap: 9px; padding: 5px 0; }
+.daily-task.moving { background: var(--surface-elevated); border-radius: 6px; }
+.daily-input {
+  resize: none; display: block; width: 100%; min-width: 0; margin: 0; padding: 5px 0;
+  overflow: hidden; background: transparent; border: 0; color: var(--text);
+  font-family: inherit; font-size: 16px; line-height: 1.4;
+}
+.daily-input:focus { outline: 0; }
+.daily-input::placeholder { color: rgba(255,255,255,.34); }
+.daily-mark {
+  flex: 0 0 28px; height: 28px; margin: 2px;
+  border: 1px solid #666; border-radius: 50%; background: transparent;
+  color: var(--text-muted); font-size: 12px; font-variant-numeric: tabular-nums;
+  touch-action: none; cursor: pointer;
+}
+.daily-task.finished .daily-input { text-decoration: line-through; color: var(--text-muted); }
+.daily-columns { position: relative; display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 16px; }
+.daily-columns::before { content: ""; position: absolute; top: 4px; bottom: 18px; left: 50%; width: 1px; background: var(--border); pointer-events: none; }
+.daily-interval { border-bottom: 1px solid var(--border); padding: 4px 0 7px; }
+.daily-times { color: var(--text-muted); min-height: 34px; font-size: 11px; gap: 2px; }
+.daily-time { color: rgba(255,255,255,.74); padding: 3px 2px; min-height: 32px; font-size: 13px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.daily-notes { min-height: 96px; }
+.daily-history { justify-content: space-between; font-size: 13px; color: var(--text-muted); }
+.daily-history select, .daily-clock-picker select {
+  min-height: 34px; background: var(--surface-elevated); color: var(--text); border: 1px solid var(--border);
+  border-radius: 6px; padding: 2px 8px; font-family: inherit; font-size: 14px;
+}
+.daily-clock-picker { display: flex; justify-content: center; align-items: center; gap: 10px; padding: 14px 0; }
+.daily-clock-picker select { font-size: 18px; min-height: 42px; }
+@media (max-width: 360px) {
+  .daily-columns { gap: 8px; }
+  .daily-time { font-size: 12px; }
+  .daily-remove { flex-basis: 18px; }
+}
