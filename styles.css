@@ -414,6 +414,26 @@ html, body {
 .heading-mirror > [aria-hidden] { visibility: hidden; }
 .heading-mirror .heading-anchor { font-size: inherit; }
 
+.note-rule {
+  display: inline-block;
+  width: 100%;
+  height: 1em;
+  position: relative;
+  vertical-align: -.08em;
+}
+.note-rule::after {
+  content: "";
+  position: absolute;
+  inset-inline: 0;
+  top: 50%;
+  border-top: 1px solid #555;
+}
+textarea.line-input.with-rules {
+  -webkit-text-fill-color: transparent;
+  text-decoration-color: transparent;
+}
+.heading-mirror.with-rules > [aria-hidden] { visibility: visible; }
+
 .seg-bold {
   font-weight: 800;
 }

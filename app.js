@@ -362,7 +362,7 @@
     let i = Math.min(Math.max(0, pos), text.length);
     while (i > 0) {
       const ch = text.charCodeAt(i - 1);
-      if (ch === 10 || ch === 13 || ch === 0x2028) break;
+      if (ch === 10 || ch === 13 || ch === 0x2028 || ch === 0x2029) break;
       i--;
     }
     return i;
@@ -374,13 +374,67 @@
     while (end < text.length) {
       const ch = text.charCodeAt(end);
       end++;
-      if (ch === 10 || ch === 0x2028) break;
+      if (ch === 10 || ch === 0x2028 || ch === 0x2029) break;
       if (ch === 13) {
         if (end < text.length && text.charCodeAt(end) === 10) end++;
         break;
       }
     }
     return [start, end];
+  }
+
+  // The record keeps the original UTF-16 text. The textarea uses LF and
+  // a compact spelling for dividers so even a pasted long rule occupies one line.
+  function noteProjection(text, plain) {
+    const tokens = [];
+    const rules = [];
+    let delta = 0;
+    const value = text.replace(/^-{5,}$|\r\n|[\r\u2028\u2029]/gm, (match, start) => {
+      const rule = match[0] === '-';
+      if (rule && !plain) return match;
+      const shown = rule ? '-----' : '\n';
+      const end = start + match.length, view = start + delta;
+      if (rule) rules.push({start, end, view});
+      if (shown.length !== match.length) tokens.push({start, end, view, limit: view + shown.length});
+      delta += shown.length - match.length;
+      return shown;
+    });
+    function map(offset, toSource) {
+      let shift = 0;
+      for (const t of tokens) {
+        const a = toSource ? t.view : t.start, b = toSource ? t.limit : t.end;
+        const targetA = toSource ? t.start : t.view, targetB = toSource ? t.end : t.limit;
+        if (offset < a) break;
+        if (offset < b) return Math.min(targetA + offset - a, targetB);
+        shift = targetB - b;
+      }
+      return offset + shift;
+    }
+    return {value, rules, source: at => map(at, true), field: at => map(at, false)};
+  }
+
+  function ruleDeleteRange(text, rules, start, end, backward) {
+    if (start !== end) {
+      const touched = rules.filter(rule => start < rule.end && end > rule.start);
+      if (touched.length) return [Math.min(start, touched[0].start), Math.max(end, touched.at(-1).end)];
+      return null;
+    }
+    for (const rule of rules) {
+      const after = rule.end + (text.startsWith('\r\n', rule.end) ? 2 : 1);
+      const before = rule.start - (text.slice(0, rule.start).endsWith('\r\n') ? 2 : 1);
+      if (backward && start === after) return [rule.start, after];
+      if (!backward && start === before) return [before, rule.end];
+    }
+    const own = rules.find(rule => start >= rule.start && start <= rule.end);
+    return own ? [own.start, own.end] : null;
+  }
+
+  function noteRule(end) {
+    const bar = document.createElement('span');
+    bar.className = 'note-rule';
+    bar.setAttribute('role', 'separator');
+    if (end != null) bar.dataset.end = String(end);
+    return bar;
   }
 
   function headingLineMask(line) {
@@ -1854,7 +1908,8 @@
 
   function renderRichLine(line, collapsible = false) {
     const frag = document.createDocumentFragment();
-    const text = (line.text || '').replace(/\u2028/g, '\n');
+    const text = line.text || '';
+    const rules = new Map(noteProjection(text, line.style === 'plain').rules.map(rule => [rule.start, rule.end]));
     const anchorAt = collapsible ? lastHeadingOffset(line) : -1;
     const boldSet = rangesToSet(line.boldRanges, text.length, line.bold);
     const strikeSet = rangesToSet(line.strikeRanges, text.length, line.strike);
@@ -1863,12 +1918,17 @@
     let i = 0;
     while (i < text.length) {
       if (i === anchorAt) frag.append(headingAnchor(line, i));
+      if (rules.has(i)) {
+        i = rules.get(i);
+        frag.append(noteRule(i));
+        continue;
+      }
       const h = headSet.has(i);
       const b = boldSet.has(i);
       const s = strikeSet.has(i);
       let j = i + 1;
-      while (j < text.length && j !== anchorAt && headSet.has(j) === h && boldSet.has(j) === b && strikeSet.has(j) === s) j++;
-      const chunk = text.slice(i, j);
+      while (j < text.length && j !== anchorAt && !rules.has(j) && headSet.has(j) === h && boldSet.has(j) === b && strikeSet.has(j) === s) j++;
+      const chunk = text.slice(i, j).replace(/\r\n|[\r\u2028\u2029]/g, '\n');
       if (!h && !b && !s) {
         frag.appendChild(document.createTextNode(chunk));
       } else {
@@ -1993,50 +2053,137 @@
         + (line.bold ? ' is-bold' : '')
         + (line.strike ? ' is-strike' : '');
       ta.rows = 1;
-      ta.value = (line.text || '').replace(/\u2028/g, '\n');
+      let projection = noteProjection(line.text || '', !isList);
+      ta.value = projection.value;
       if (currentPage().pageKind === 'dailyPlanner') ta.setAttribute('aria-label', lang === 'zh' ? '随写备注' : 'Notes');
       else if (page.lines.length === 1) ta.placeholder = t('startTyping');
       ta.dataset.lineId = line.id;
 
-      // Native textareas cannot hold inline buttons. A wrapping mirror anchors
-      // the button to the same first visual line without changing the actual editor.
+      // The overlay follows the native textarea's line wrapping while it
+      // draws controls and rules; the textarea still owns selection and IME.
       const mirror = document.createElement('div');
-      function updateAnchor() {
-        const at = collapsible ? lastHeadingOffset(line) : -1;
-        if (at < 0) { mirror.remove(); return; }
+      function updateDecorations() {
+        const heading = collapsible ? lastHeadingOffset(line) : -1;
+        const hasRules = projection.rules.length > 0;
+        ta.classList.toggle('with-rules', hasRules);
+        if (heading < 0 && !hasRules) { mirror.remove(); return; }
         mirror.className = ta.className + ' heading-mirror';
-        const prefix = document.createElement('span');
-        prefix.setAttribute('aria-hidden', 'true');
-        prefix.textContent = line.text.slice(0, at).replace(/\r\n?|\u2028/g, '\n');
-        mirror.replaceChildren(prefix, headingAnchor(line, at));
+        mirror.replaceChildren();
+        const at = heading < 0 ? -1 : projection.field(heading);
+        const events = projection.rules.map(rule => ({at: rule.view, rule: true}));
+        if (at >= 0) events.unshift({at, rule: false});
+        events.sort((a, b) => a.at - b.at);
+        let pos = 0;
+        const textUntil = end => {
+          if (end <= pos) return;
+          const span = document.createElement('span');
+          span.setAttribute('aria-hidden', 'true');
+          span.textContent = projection.value.slice(pos, end);
+          mirror.append(span);
+        };
+        for (const event of events) {
+          textUntil(event.at);
+          mirror.append(event.rule ? noteRule() : headingAnchor(line, heading));
+          pos = event.at + (event.rule ? 5 : 0);
+        }
+        if (hasRules) textUntil(projection.value.length);
         if (mirror.parentNode !== body) body.appendChild(mirror);
       }
-      updateAnchor();
+      updateDecorations();
       let typedCheckpoint = false;
       ta.addEventListener('input', () => {
-        if (!typedCheckpoint) {
-          checkpointEditor();
-          typedCheckpoint = true;
+        const old = projection.value, next = ta.value;
+        let a = 0, b = old.length, end = next.length;
+        while (a < b && a < end && old[a] === next[a]) a++;
+        while (b > a && end > a && old[b - 1] === next[end - 1]) { b--; end--; }
+        const source = line.text || '';
+        const start = projection.source(a), stop = projection.source(b);
+        const inserted = next.slice(a, end);
+        const raw = source.slice(0, start) + inserted + source.slice(stop);
+        const updated = noteProjection(raw, !isList);
+        const formed = updated.rules.length > projection.rules.length;
+        if (!typedCheckpoint || formed) checkpointEditor();
+        typedCheckpoint = !formed;
+        if (formed) ta.dataset.ruleUndo = '1';
+        else if (old !== next) delete ta.dataset.ruleUndo;
+        if (next !== updated.value) {
+          const cursor = i => updated.field(i <= a ? projection.source(i) : i <= end
+            ? start + i - a : projection.source(b + i - end) + inserted.length - (stop - start));
+          const left = cursor(ta.selectionStart), right = cursor(ta.selectionEnd);
+          ta.value = updated.value;
+          ta.setSelectionRange(left, right);
         }
-        shiftLineFormatting(line, ta.value);
-        updateAnchor();
+        shiftLineFormatting(line, raw);
+        projection = updated;
+        updateDecorations();
         autoSizeTextarea(ta);
-        state.lastSelection = { start: ta.selectionStart, end: ta.selectionEnd };
+        recordSel();
         commitEditor();
       });
       const recordSel = () => {
-        state.lastSelection = { start: ta.selectionStart, end: ta.selectionEnd };
+        state.lastSelection = { start: projection.source(ta.selectionStart), end: projection.source(ta.selectionEnd) };
       };
       ta.addEventListener('select', recordSel);
       ta.addEventListener('keyup', recordSel);
       ta.addEventListener('mouseup', recordSel);
       ta.addEventListener('touchend', () => setTimeout(recordSel, 30));
 
+      function eraseRule(backward) {
+        const text = line.text || '';
+        const start = projection.source(ta.selectionStart), end = projection.source(ta.selectionEnd);
+        const range = ruleDeleteRange(text, projection.rules, start, end, backward);
+        let caret = start;
+        if (range) {
+          checkpointEditor();
+          shiftLineFormatting(line, text.slice(0, range[0]) + text.slice(range[1]));
+          caret = range[0];
+        } else {
+          if (start !== end || start !== (backward ? 0 : text.length)) return false;
+          const neighborIndex = idx + (backward ? -1 : 1);
+          const neighbor = page.lines[neighborIndex];
+          if (!neighbor || neighbor.style !== 'plain' || neighbor.table || isLineDone(neighbor) !== done ||
+              (!done && !!neighbor.later !== !!line.later) || headingFolds(page.lines).hiddenBy.has(neighbor.id)) return false;
+          const other = neighbor.text || '';
+          const rules = noteProjection(other, true).rules;
+          const rule = backward ? rules.at(-1) : rules[0];
+          if (!rule || (backward ? rule.end !== other.length : rule.start !== 0)) return false;
+          checkpointEditor();
+          if (rule.start === 0 && rule.end === other.length) page.lines.splice(neighborIndex, 1);
+          else if (backward) shiftLineFormatting(neighbor, other.slice(0, rule.start).replace(/(?:\r\n|[\r\n\u2028\u2029])$/, ''));
+          else shiftLineFormatting(neighbor, other.slice(rule.end).replace(/^(?:\r\n|[\r\n\u2028\u2029])/, ''));
+        }
+        commitEditor();
+        renderAll();
+        focusLine(line.id, caret);
+        const active = document.querySelector('textarea[data-line-id="' + line.id + '"]');
+        if (active) active.dataset.ruleUndo = '1';
+        return true;
+      }
+      function restoreRule() {
+        if (!ta.dataset.ruleUndo) return false;
+        if (currentPage().pageKind === 'dailyPlanner') planner.history('undo');
+        else undo();
+        return true;
+      }
+      ta.addEventListener('beforeinput', event => {
+        if (!event.cancelable || event.isComposing) return;
+        if (event.inputType === 'historyUndo' && restoreRule()) event.preventDefault();
+        if ((event.inputType === 'deleteContentBackward' || event.inputType === 'deleteContentForward') &&
+            eraseRule(event.inputType === 'deleteContentBackward')) event.preventDefault();
+      });
       ta.addEventListener('keydown', (e) => {
         if (e.isComposing) return;
+        if ((e.metaKey || e.ctrlKey) && !e.shiftKey && e.key.toLowerCase() === 'z' && restoreRule()) {
+          e.preventDefault();
+          return;
+        }
+        if ((e.key === 'Backspace' || e.key === 'Delete') && !e.metaKey && !e.ctrlKey && !e.altKey && eraseRule(e.key === 'Backspace')) {
+          e.preventDefault();
+          return;
+        }
         if (e.key === 'Enter' && !e.shiftKey && line.style !== 'plain') {
           e.preventDefault();
-          splitListItem(line.id, ta.selectionStart, ta.selectionEnd);
+          splitListItem(line.id, projection.source(ta.selectionStart), projection.source(ta.selectionEnd));
         } else if (e.key === 'Backspace' && ta.value === '' && ta.selectionStart === 0 && ta.selectionEnd === 0) {
           if (page.lines.length > 1) {
             e.preventDefault();
@@ -2062,12 +2209,14 @@
       } else {
         display.innerHTML = '&nbsp;';
       }
-      display.onclick = () => {
+      display.onclick = event => {
         if (Date.now() < state.suppressClickUntil) return;
+        const rule = event.target.closest('.note-rule');
+        const caret = rule ? Number(rule.dataset.end) : (line.text || '').length;
         state.editingLineID = line.id;
         state.editingCell = null;
         renderAll();
-        focusLine(line.id, (line.text || '').length);
+        focusLine(line.id, caret);
       };
       body.appendChild(display);
     }
@@ -2211,10 +2360,12 @@
       const ta = document.querySelector(`textarea.line-input[data-line-id="${lineID}"]`);
       if (!ta) return;
       ta.focus();
-      const s = Math.min(selStart ?? ta.value.length, ta.value.length);
-      const e = Math.min(selEnd ?? s, ta.value.length);
+      const line = editorPage().lines.find(row => row.id === lineID);
+      const view = noteProjection(line?.text || '', line?.style === 'plain');
+      const s = Math.min(selStart == null ? ta.value.length : view.field(selStart), ta.value.length);
+      const e = Math.min(selEnd == null ? s : view.field(selEnd), ta.value.length);
       try { ta.setSelectionRange(s, e); } catch {}
-      state.lastSelection = { start: s, end: e };
+      state.lastSelection = { start: view.source(s), end: view.source(e) };
       autoSizeTextarea(ta);
     });
   }
