@@ -13,18 +13,57 @@ const DailyPlanner = (() => {
     }).format(new Date(key + 'T12:00:00'));
   }
 
-  function mergeRecords(local = {}, remote = {}) {
-    const records = { ...local };
-    for (const [date, record] of Object.entries(remote)) {
-      if (!records[date] || record.updatedAt >= records[date].updatedAt) records[date] = record;
+  const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+  function validRecord(key, record) {
+    const day = record?.day;
+    if (!day || !Number.isFinite(record.updatedAt) || day.dateID !== key ||
+        typeof day.notes !== 'string' || (day.pageTitle != null && typeof day.pageTitle !== 'string') ||
+        !/^\d{4}-\d{2}-\d{2}$/.test(key)) return false;
+    const noon = new Date(key + 'T12:00:00Z');
+    if (!Number.isFinite(noon.getTime()) || noon.toISOString().slice(0, 10) !== key) return false;
+    const minute = value => value == null || (Number.isInteger(value) && value >= 0 && value < 1440);
+    function entries(items, valid) {
+      if (!Array.isArray(items)) return false;
+      const ids = new Set();
+      return items.every(item => {
+        if (!item || typeof item.id !== 'string' || !uuidPattern.test(item.id) ||
+            typeof item.text !== 'string' || !valid(item)) return false;
+        const id = item.id.toUpperCase();
+        if (ids.has(id)) return false;
+        ids.add(id);
+        return true;
+      });
+    }
+    const interval = item => minute(item.startMinute) && minute(item.endMinute);
+    return entries(day.tasks, item => typeof item.done === 'boolean') &&
+      entries(day.planned, interval) && entries(day.actual, interval);
+  }
+
+  function recordMap(records) {
+    return records && typeof records === 'object' && !Array.isArray(records) ? records : {};
+  }
+
+  function savedDates(records) {
+    return Object.entries(recordMap(records)).filter(([key, value]) => validRecord(key, value)).map(([key]) => key);
+  }
+
+  function mergeRecords(local, remote) {
+    const records = Object.assign(Object.create(null), recordMap(local));
+    for (const [key, value] of Object.entries(recordMap(remote))) {
+      const previous = records[key];
+      // Preserve unreadable entries verbatim until either device supplies a valid copy.
+      if (!validRecord(key, previous) || (validRecord(key, value) && value.updatedAt >= previous.updatedAt)) {
+        records[key] = value;
+      }
     }
     return records;
   }
 
   function dayFor(page, key) {
-    const records = page.dailyRecords || {};
-    if (records[key]) return copy(records[key].day);
-    const previous = Object.keys(records).filter(date => date < key).sort().pop();
+    const records = recordMap(page.dailyRecords);
+    if (validRecord(key, records[key])) return copy(records[key].day);
+    const previous = savedDates(records).filter(date => date < key).sort().pop();
     const tasks = previous ? records[previous].day.tasks.filter(task => !task.done && task.text.trim()) : [];
     return { dateID: key, ...(page.title ? { pageTitle: page.title } : {}),
       tasks: copy(tasks), planned: [], actual: [], notes: '' };
@@ -95,7 +134,7 @@ const DailyPlanner = (() => {
       const owner = page();
       const host = document.getElementById('daily-editor');
       const today = dateKey();
-      const key = selected?.pageID === owner.id && owner.dailyRecords?.[selected.key] ? selected.key : today;
+      const key = selected?.pageID === owner.id && validRecord(selected.key, owner.dailyRecords?.[selected.key]) ? selected.key : today;
       const draft = session(owner, key);
       const signature = serialize([owner.id, key, today, draft.day, lang()]);
       if (!force && snapshot === signature && host.childElementCount) { updateDates?.(); return; }
@@ -118,13 +157,13 @@ const DailyPlanner = (() => {
         if (serialize(clean) !== original) {
           if (current.title) clean.pageTitle = current.title;
           const old = current.dailyRecords?.[key];
-          current.dailyRecords ||= {};
-          current.dailyRecords[key] = { day: copy(clean), updatedAt: stamp(old?.updatedAt) };
+          current.dailyRecords = recordMap(current.dailyRecords);
+          current.dailyRecords[key] = { day: copy(clean), updatedAt: stamp(Number.isFinite(old?.updatedAt) ? old.updatedAt : null) };
           const persisted = { ...clean };
           delete persisted.pageTitle;
           draft.signature = serialize(persisted);
           save();
-          updateArchive();
+          if (!validRecord(key, old)) updateArchive();
         }
         snapshot = serialize([owner.id, key, today, day, lang()]);
         return true;
@@ -270,7 +309,7 @@ const DailyPlanner = (() => {
       history.append(dates);
       host.append(history);
       function updateArchive() {
-        const keys = [today, ...Object.keys(page().dailyRecords || {}).filter(id => id !== today).sort().reverse()];
+        const keys = [today, ...savedDates(page().dailyRecords).filter(id => id !== today).sort().reverse()];
         dates.replaceChildren(...keys.map(date => new Option((date === today ? label('今天 · ', 'Today · ') : '') + date, date)));
         dates.value = key;
       }
