@@ -330,6 +330,7 @@ html, body {
 }
 
 .row-body {
+  position: relative;
   flex: 1 1 auto;
   min-width: 0;
 }
@@ -364,6 +365,54 @@ html, body {
   font-weight: 600;
   line-height: 1.38;
 }
+
+.heading-anchor {
+  display: inline-block;
+  position: relative;
+  vertical-align: -.12em;
+  width: 0;
+  height: 1em;
+  font-size: 20px;
+}
+.heading-fold {
+  position: absolute;
+  right: 1px;
+  top: 50%;
+  transform: translateY(-50%);
+  display: grid;
+  place-items: center;
+  height: 24px;
+  width: 16px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  pointer-events: auto;
+}
+.heading-fold::after {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-right: 1.5px solid;
+  border-bottom: 1.5px solid;
+  transform: rotate(45deg);
+}
+.heading-fold[aria-expanded="false"]::after { transform: rotate(-45deg); }
+.heading-anchor.has-list-marker .heading-fold { right: 27px; width: 12px; }
+.daily-notes .heading-fold { width: 12px; right: 0; }
+.line-input.heading-mirror {
+  position: absolute;
+  inset: 0;
+  height: auto;
+  min-height: 0;
+  white-space: pre-wrap;
+  overflow: visible;
+  overflow-wrap: break-word;
+  pointer-events: none;
+}
+.heading-mirror > [aria-hidden] { visibility: hidden; }
+.heading-mirror .heading-anchor { font-size: inherit; }
 
 .seg-bold {
   font-weight: 800;

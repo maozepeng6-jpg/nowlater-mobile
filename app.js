@@ -394,6 +394,38 @@
     return mask;
   }
 
+  function lastHeadingOffset(line) {
+    if (line.table || !Array.isArray(line.headingStarts)) return -1;
+    const text = line.text || '';
+    let offset = -1;
+    for (const start of line.headingStarts) {
+      if (Number.isInteger(start) && start >= 0 && start <= text.length) {
+        offset = Math.max(offset, lineStartOf(text, start));
+      }
+    }
+    return offset;
+  }
+
+  // A heading owns subsequent blocks in its section up to the next heading.
+  function headingFolds(lines) {
+    const controls = new Set(), hiddenBy = new Map();
+    let heading;
+    for (const line of lines) {
+      if (lastHeadingOffset(line) >= 0) {
+        heading = line;
+        if (line.collapsed) controls.add(line.id);
+        continue;
+      }
+      if (!heading || isLineDone(heading) !== isLineDone(line) || (!isLineDone(heading) && !!heading.later !== !!line.later)) {
+        heading = null;
+        continue;
+      }
+      if (line.table || line.text?.trim()) controls.add(heading.id);
+      if (heading.collapsed) hiddenBy.set(line.id, heading);
+    }
+    return { controls, hiddenBy };
+  }
+
   function shiftLineFormatting(line, newText) {
     const oldText = line.text || '';
     if (oldText === newText) return;
@@ -1052,6 +1084,8 @@
       insertAt = laterIdx;
     }
     lines.splice(insertAt, 0, line);
+    const parent = headingFolds(lines).hiddenBy.get(line.id);
+    if (parent) delete parent.collapsed;
     state.editingLineID = line.id;
     state.editingCell = null;
     commitEditor();
@@ -1228,7 +1262,8 @@
     const page = editorPage();
     if (state.editingCell) return page.lines.find((l) => l.id === state.editingCell.lineID) || null;
     if (state.editingLineID) return page.lines.find((l) => l.id === state.editingLineID) || null;
-    return page.lines[page.lines.length - 1] || null;
+    const { hiddenBy } = headingFolds(page.lines);
+    return page.lines.findLast(line => !hiddenBy.has(line.id)) || null;
   }
 
   function toggleHeadingAction() {
@@ -1243,7 +1278,7 @@
     else set.add(start);
     const arr = Array.from(set).sort((a, b) => a - b);
     if (arr.length) line.headingStarts = arr;
-    else delete line.headingStarts;
+    else { delete line.headingStarts; delete line.collapsed; }
     commitEditor();
     renderAll();
     focusLine(line.id, pos);
@@ -1337,6 +1372,8 @@
     }
     state.editingLineID = null;
     state.editingCell = { lineID: tblLine.id, cellID: tblLine.table.cells[0].id };
+    const parent = headingFolds(page.lines).hiddenBy.get(tblLine.id);
+    if (parent) delete parent.collapsed;
     commitEditor();
     renderAll();
   }
@@ -1483,7 +1520,7 @@
   function attachLongPressDrag(el, lineID) {
     const startPending = (clientX, clientY, targetNode) => {
       if (drag.active) return;
-      if (targetNode && (targetNode.closest('textarea') || targetNode.closest('.check-btn'))) return;
+      if (targetNode && (targetNode.closest('textarea') || targetNode.closest('button'))) return;
       cancelLongPressTimer();
       drag.startX = clientX;
       drag.startY = clientY;
@@ -1585,18 +1622,19 @@
       return node.dataset.section === section;
     });
 
-    let indexInSection = sectionRows.length;
     let insertBeforeNode = null;
     for (let i = 0; i < sectionRows.length; i++) {
       const r = sectionRows[i].getBoundingClientRect();
       if (clientY < r.top + r.height / 2) {
-        indexInSection = i;
         insertBeforeNode = sectionRows[i];
         break;
       }
     }
 
-    drag.target = { section, index: indexInSection };
+    const remaining = page.lines.filter(line => line.id !== drag.lineID &&
+      (!grouped || (isLineDone(line) ? 'done' : line.later ? 'later' : 'now') === section));
+    const insertion = insertBeforeNode ? remaining.findIndex(line => line.id === insertBeforeNode.dataset.lineId) : remaining.length;
+    drag.target = { section, index: insertion };
 
     if (insertBeforeNode) {
       listEl.insertBefore(drag.indicatorEl, insertBeforeNode);
@@ -1791,21 +1829,45 @@
     }
   }
 
-  function renderRichLine(line) {
+  function headingAnchor(line, offset) {
+    const anchor = document.createElement('span');
+    anchor.className = 'heading-anchor' + (offset === 0 && line.style !== 'plain' ? ' has-list-marker' : '');
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'heading-fold';
+    button.setAttribute('aria-expanded', String(!line.collapsed));
+    button.setAttribute('aria-label', lang === 'zh' ? (line.collapsed ? '展开标题' : '折叠标题') : (line.collapsed ? 'Expand heading' : 'Collapse heading'));
+    button.onmousedown = event => event.preventDefault();
+    button.onclick = event => {
+      event.stopPropagation();
+      checkpointEditor();
+      if (line.collapsed) delete line.collapsed;
+      else line.collapsed = true;
+      state.editingLineID = null;
+      state.editingCell = null;
+      commitEditor();
+      renderAll();
+    };
+    anchor.append(button);
+    return anchor;
+  }
+
+  function renderRichLine(line, collapsible = false) {
     const frag = document.createDocumentFragment();
     const text = (line.text || '').replace(/\u2028/g, '\n');
-    if (!text) return frag;
+    const anchorAt = collapsible ? lastHeadingOffset(line) : -1;
     const boldSet = rangesToSet(line.boldRanges, text.length, line.bold);
     const strikeSet = rangesToSet(line.strikeRanges, text.length, line.strike);
     const headSet = headingLineMask(line);
 
     let i = 0;
     while (i < text.length) {
+      if (i === anchorAt) frag.append(headingAnchor(line, i));
       const h = headSet.has(i);
       const b = boldSet.has(i);
       const s = strikeSet.has(i);
       let j = i + 1;
-      while (j < text.length && headSet.has(j) === h && boldSet.has(j) === b && strikeSet.has(j) === s) j++;
+      while (j < text.length && j !== anchorAt && headSet.has(j) === h && boldSet.has(j) === b && strikeSet.has(j) === s) j++;
       const chunk = text.slice(i, j);
       if (!h && !b && !s) {
         frag.appendChild(document.createTextNode(chunk));
@@ -1819,6 +1881,7 @@
       }
       i = j;
     }
+    if (anchorAt === text.length) frag.append(headingAnchor(line, anchorAt));
     return frag;
   }
 
@@ -1831,6 +1894,7 @@
     listEl.innerHTML = '';
 
     const lines = page.lines;
+    const folds = headingFolds(lines);
     const grouped = Boolean(page.showsLaterDivider);
     const doneIdxRaw = grouped ? lines.findIndex(isLineDone) : -1;
     const doneStart = doneIdxRaw === -1 ? lines.length : doneIdxRaw;
@@ -1855,7 +1919,8 @@
 
     const appendRow = (idx, section) => {
       const line = lines[idx];
-      const node = line.table ? buildTableRow(line, section) : buildTextRow(page, line, idx, section);
+      if (folds.hiddenBy.has(line.id)) return;
+      const node = line.table ? buildTableRow(line, section) : buildTextRow(page, line, idx, section, folds.controls.has(line.id));
       listEl.appendChild(node);
     };
 
@@ -1876,7 +1941,7 @@
     for (let i = doneStart; i < lines.length; i++) appendRow(i, 'done');
   }
 
-  function buildTextRow(page, line, idx, section) {
+  function buildTextRow(page, line, idx, section, collapsible) {
     const row = document.createElement('div');
     const isList = line.style !== 'plain';
     const done = isLineDone(line);
@@ -1933,6 +1998,20 @@
       else if (page.lines.length === 1) ta.placeholder = t('startTyping');
       ta.dataset.lineId = line.id;
 
+      // Native textareas cannot hold inline buttons. A wrapping mirror anchors
+      // the button to the same first visual line without changing the actual editor.
+      const mirror = document.createElement('div');
+      function updateAnchor() {
+        const at = collapsible ? lastHeadingOffset(line) : -1;
+        if (at < 0) { mirror.remove(); return; }
+        mirror.className = ta.className + ' heading-mirror';
+        const prefix = document.createElement('span');
+        prefix.setAttribute('aria-hidden', 'true');
+        prefix.textContent = line.text.slice(0, at).replace(/\r\n?|\u2028/g, '\n');
+        mirror.replaceChildren(prefix, headingAnchor(line, at));
+        if (mirror.parentNode !== body) body.appendChild(mirror);
+      }
+      updateAnchor();
       let typedCheckpoint = false;
       ta.addEventListener('input', () => {
         if (!typedCheckpoint) {
@@ -1940,6 +2019,7 @@
           typedCheckpoint = true;
         }
         shiftLineFormatting(line, ta.value);
+        updateAnchor();
         autoSizeTextarea(ta);
         state.lastSelection = { start: ta.selectionStart, end: ta.selectionEnd };
         commitEditor();
@@ -1973,12 +2053,12 @@
     } else {
       const display = document.createElement('div');
       const isEmpty = !(line.text || '');
-      const hint = currentPage().pageKind !== 'dailyPlanner' && isEmpty && page.lines.length === 1;
+      const hint = !collapsible && currentPage().pageKind !== 'dailyPlanner' && isEmpty && page.lines.length === 1;
       display.className = 'line-display' + (hint ? ' placeholder' : '');
       if (hint) {
         display.textContent = t('startTyping');
-      } else if (!isEmpty) {
-        display.appendChild(renderRichLine(line));
+      } else if (!isEmpty || collapsible) {
+        display.appendChild(renderRichLine(line, collapsible));
       } else {
         display.innerHTML = '&nbsp;';
       }
@@ -2295,6 +2375,14 @@
   // --- Wire Events & VisualViewport keyboard lock ---
 
   function wireUI() {
+    // Reflow native textareas when the phone rotates while editing. Their
+    // height also determines the hit area alongside a wrapped heading.
+    let listWidth;
+    new ResizeObserver(([entry]) => {
+      if (entry.contentRect.width === listWidth) return;
+      listWidth = entry.contentRect.width;
+      entry.target.querySelectorAll('textarea.line-input').forEach(autoSizeTextarea);
+    }).observe(document.getElementById('note-surface'));
     document.getElementById('daily-editor').addEventListener('focusout', () => {
       if (state.waitForEditor) { state.waitForEditor = false; schedulePush(); }
     });
