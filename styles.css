@@ -40,11 +40,11 @@ html, body {
   background: var(--bg);
 }
 
-/* Crisp header placed cleanly below iPhone Dynamic Island & any iOS status-bar scrim */
+/* Crisp header placed cleanly below iPhone Dynamic Island & iOS status-bar scrim */
 .top-header {
   flex: 0 0 auto;
   background: #000000;
-  padding-top: calc(env(safe-area-inset-top, 0px) + 18px);
+  padding-top: calc(env(safe-area-inset-top, 0px) + 24px);
   padding-left: 12px;
   padding-right: 10px;
   padding-bottom: 10px;
