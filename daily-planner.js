@@ -151,7 +151,7 @@ const DailyPlanner = (() => {
       let draft = drafts.get(id);
       if (!draft || draft.signature !== signature) {
         if (draft) histories.delete(id);
-        draft = { day: { ...base }, signature };
+        draft = { day: { ...base }, signature, unmarked: new Set() };
         drafts.set(id, draft);
       }
       return draft;
@@ -237,29 +237,93 @@ const DailyPlanner = (() => {
         if (input) input.focus({ preventScroll: true });
         return input;
       }
-      function add(group) {
-        const empty = day[group].find(item => !item.text.trim() && !item.done && item.startMinute == null && item.endMinute == null);
-        const item = empty || makeItem(group);
-        if (!empty) commit(day => day[group].push(item));
-        render(true);
-        const input = focusField(item.id);
-        input?.scrollIntoView({ block: 'nearest' });
-      }
-      function section(group, name) {
+      function section(name) {
         const block = element('section', 'daily-section');
         const header = element('div', 'daily-section-heading');
         header.append(element('h2', '', name));
-        if (group !== 'notes') header.append(button('daily-action', '+', label('添加', 'Add ') + name, () => add(group)));
         block.append(header);
         return block;
       }
-      function remove(group, item) {
-        return button('daily-action daily-remove', '×', label('删除', 'Delete'), () => {
-          commit(day => { day[group] = day[group].filter(row => row.id !== item.id); });
-          render(true);
+      function rowInput(group, item, row, accessibleName) {
+        if (item.text) draft.unmarked.delete(item.id);
+        row.classList.toggle('is-unmarked', draft.unmarked.has(item.id));
+        const input = textArea(item.text, accessibleName, item.id, text => {
+          if (!commit(() => { item.text = text; })) return;
+          if (text && draft.unmarked.delete(item.id)) row.classList.remove('is-unmarked');
         });
+        function placeCaret(target, atEnd) {
+          const field = focusField(target.id);
+          if (!field) return;
+          const offset = atEnd ? field.value.length : 0;
+          field.setSelectionRange(offset, offset);
+          field.scrollIntoView({ block: 'nearest' });
+        }
+        function split(event) {
+          event.preventDefault();
+          const next = makeItem(group);
+          const before = input.value.slice(0, input.selectionStart);
+          next.text = input.value.slice(input.selectionEnd);
+          if (!commit(day => {
+            const index = day[group].indexOf(item);
+            if (index < 0) return;
+            item.text = before;
+            day[group].splice(index + 1, 0, next);
+          })) return;
+          render(true);
+          placeCaret(next, false);
+        }
+        function backspace(event) {
+          // Let the native text system delete selections and whole Unicode graphemes.
+          if (input.selectionStart !== 0 || input.selectionEnd !== 0) return;
+          const rows = day[group];
+          const index = rows.indexOf(item);
+          if (index < 0) return;
+          event.preventDefault();
+          if (input.value) {
+            if (index > 0) placeCaret(rows[index - 1], true);
+            return;
+          }
+          if (!draft.unmarked.has(item.id)) {
+            draft.unmarked.add(item.id);
+            row.classList.add('is-unmarked');
+            return;
+          }
+          if (rows.length === 1) {
+            // Keep the last field available while removing its saved completion or time range.
+            if (item.done || item.startMinute != null || item.endMinute != null) {
+              commit(() => {
+                if (group === 'tasks') item.done = false;
+                else { delete item.startMinute; delete item.endMinute; }
+              });
+              render(true);
+              placeCaret(item, false);
+            }
+            return;
+          }
+          const target = rows[index - 1] || rows[index + 1];
+          if (!commit(day => { day[group].splice(index, 1); })) return;
+          draft.unmarked.delete(item.id);
+          render(true);
+          placeCaret(target, index > 0);
+        }
+        let composing = false, softReturn = false;
+        input.oncompositionstart = () => { composing = true; };
+        input.oncompositionend = () => { composing = false; };
+        input.onkeydown = event => {
+          if (composing || event.isComposing || event.keyCode === 229) return;
+          softReturn = event.key === 'Enter' && event.shiftKey;
+          if (event.key === 'Enter' && !softReturn) split(event);
+          if (event.key === 'Backspace' && !event.altKey && !event.metaKey && !event.ctrlKey) backspace(event);
+        };
+        input.onbeforeinput = event => {
+          if (composing || event.isComposing || !event.cancelable) return;
+          if (event.inputType === 'deleteContentBackward') backspace(event);
+          else if (!softReturn && (event.inputType === 'insertParagraph' || event.inputType === 'insertLineBreak')) split(event);
+          softReturn = false;
+        };
+        return input;
       }
-      const taskList = section('tasks', label('待办', 'Tasks'));
+      const taskList = section(label('待办', 'Tasks'));
       function taskRow(item, index) {
         const row = element('div', 'daily-task' + (item.done ? ' finished' : ''));
         row.dataset.task = item.id;
@@ -318,39 +382,14 @@ const DailyPlanner = (() => {
         };
         mark.onpointerup = event => end(event, false);
         mark.onpointercancel = event => end(event, true);
-        const input = textArea(item.text, label('待办事项', 'Task'), item.id, text => commit(() => { item.text = text; }));
-        function continueTask(event) {
-          if (event.isComposing || event.keyCode === 229) return;
-          event.preventDefault();
-          const next = makeItem('tasks');
-          const before = input.value.slice(0, input.selectionStart);
-          next.text = input.value.slice(input.selectionEnd);
-          if (!commit(day => {
-            const index = day.tasks.indexOf(item);
-            if (index < 0) return;
-            item.text = before;
-            day.tasks.splice(index + 1, 0, next);
-          })) return;
-          render(true);
-          focusField(next.id)?.setSelectionRange(0, 0);
-        }
-        let softReturn = false;
-        input.onkeydown = event => {
-          softReturn = event.key === 'Enter' && event.shiftKey;
-          if (event.key === 'Enter' && !softReturn) continueTask(event);
-        };
-        input.onbeforeinput = event => {
-          if (!softReturn && ['insertParagraph', 'insertLineBreak'].includes(event.inputType)) continueTask(event);
-          softReturn = false;
-        };
-        row.append(mark, input, remove('tasks', item));
+        row.append(mark, rowInput('tasks', item, row, label('待办事项', 'Task')));
         return row;
       }
       day.tasks.forEach((item, index) => taskList.append(taskRow(item, index)));
       host.append(taskList);
       const columns = element('div', 'daily-columns');
       for (const group of ['planned', 'actual']) {
-        const block = section(group, group === 'planned' ? label('计划', 'Planned') : label('实际', 'Actual'));
+        const block = section(group === 'planned' ? label('计划', 'Planned') : label('实际', 'Actual'));
         for (const item of day[group]) {
           const row = element('div', 'daily-interval');
           const times = element('div', 'daily-times');
@@ -380,15 +419,14 @@ const DailyPlanner = (() => {
             }
             times.append(time);
           }
-          times.append(remove(group, item));
-          row.append(times, textArea(item.text, group === 'planned' ? label('计划内容', 'Plan') : label('实际内容', 'Actual activity'),
-            item.id, text => commit(() => { item.text = text; })));
+          row.append(times, rowInput(group, item, row,
+            group === 'planned' ? label('计划内容', 'Plan') : label('实际内容', 'Actual activity')));
           block.append(row);
         }
         columns.append(block);
       }
       host.append(columns);
-      const notes = section('notes', label('随写', 'Notes'));
+      const notes = section(label('随写', 'Notes'));
       const noteList = element('div', 'daily-notes note-list');
       notes.append(noteList);
       mountNotes(noteList, key, day, lines => commit(day => {

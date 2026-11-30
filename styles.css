@@ -11,6 +11,8 @@
   --radius-card: 16px;
   --edge-left: max(10px, env(safe-area-inset-left));
   --edge-right: max(10px, env(safe-area-inset-right));
+  --chrome-left: calc(var(--edge-left) + 2px);
+  --chrome-right: calc(var(--edge-right) + 2px);
 }
 
 * {
@@ -47,8 +49,8 @@ html, body {
   flex: 0 0 auto;
   background: #000000;
   padding-top: calc(env(safe-area-inset-top, 0px) + 24px);
-  padding-left: var(--edge-left);
-  padding-right: var(--edge-right);
+  padding-left: var(--chrome-left);
+  padding-right: var(--chrome-right);
   padding-bottom: 10px;
 }
 
@@ -120,6 +122,8 @@ html, body {
   justify-content: center;
   cursor: pointer;
 }
+
+#btn-settings { justify-content: flex-end; padding-right: 0; }
 
 .icon-btn:active {
   background: rgba(255, 255, 255, 0.12);
@@ -517,7 +521,7 @@ html, body {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 6px var(--edge-right) max(env(safe-area-inset-bottom), 8px) var(--edge-left);
+  padding: 6px var(--chrome-right) max(env(safe-area-inset-bottom), 8px) var(--chrome-left);
   background: var(--bg);
   overflow: hidden;
 }
@@ -542,6 +546,9 @@ html, body {
   justify-content: center;
   cursor: pointer;
 }
+
+.toolbar > .tool-btn:first-child { justify-content: flex-start; }
+.toolbar > .tool-btn:last-child { justify-content: flex-end; }
 
 .tool-btn:active,
 .tool-btn.active {
@@ -740,7 +747,7 @@ html, body {
   font-variant-numeric: tabular-nums;
 }
 .planner-types { gap: 7px; }
-.daily-action, .daily-time {
+.daily-time {
   appearance: none;
   border: 0;
   background: transparent;
@@ -748,7 +755,7 @@ html, body {
   font: inherit;
   cursor: pointer;
 }
-.daily-action:active, .daily-time:active { background: var(--pill-active); }
+.daily-time:active { background: var(--pill-active); }
 #today-date { text-align: right; }
 #daily-editor { padding: 0 12px 24px; color-scheme: dark; }
 .daily-section { min-width: 0; margin: 0 0 18px; }
@@ -758,12 +765,8 @@ html, body {
   gap: 4px;
 }
 .daily-section-heading h2 { line-height: 1.4; font-size: 16px; font-weight: 650; margin: 0; }
-.daily-action {
-  flex: 0 0 32px; min-height: 32px; font-size: 20px;
-  font-weight: 400; color: var(--text-muted);
-}
-.daily-remove { flex-basis: 23px; font-size: 17px; margin-left: auto; }
 .daily-task { display: flex; align-items: flex-start; gap: 9px; padding: 5px 0; }
+.daily-task.is-unmarked .daily-mark, .daily-interval.is-unmarked .daily-times { display: none; }
 .daily-task.moving { background: var(--surface-elevated); border-radius: 6px; }
 .daily-input {
   resize: none; display: block; width: 100%; min-width: 0; margin: 0; padding: 5px 0;
@@ -811,5 +814,4 @@ html, body {
 @media (max-width: 360px) {
   .daily-columns { gap: 8px; }
   .daily-time { font-size: 12px; }
-  .daily-remove { flex-basis: 18px; }
 }
