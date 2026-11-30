@@ -1038,10 +1038,12 @@
     // Older clients may have explicitly converted a special page to an ordinary note.
     const occupied = id && state.payload.pages.some(page => page.id.toUpperCase() === id);
     const page = makePage({ id: occupied ? undefined : id, untitledNumber: n });
-    if (kind !== 'note') {
+    if (kind === 'dailyPlanner') {
+      page.title = lang === 'zh' ? '每日记录' : 'Daily Planner';
+      page.pageKind = kind;
+    } else if (kind === 'nowLater') {
       page.title = fixedTabTitle(kind);
-      if (kind === 'dailyPlanner') page.pageKind = kind;
-      else page.showsLaterDivider = true;
+      page.showsLaterDivider = true;
     }
     planner.reset();
     state.payload.pages.push(page);
@@ -1800,7 +1802,7 @@
   // --- Rendering ---
 
   function fixedTabTitle(kind) {
-    return kind === 'nowLater' ? 'Now / Later' : (lang === 'zh' ? '每日记录' : 'Daily Planner');
+    return kind === 'nowLater' ? 'Now / Later' : 'Daily';
   }
 
   function fixedTabVisible(kind) {
