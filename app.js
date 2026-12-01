@@ -2572,23 +2572,44 @@
       }
     };
 
-    let toolbarTaskID;
-    document.getElementById('toolbar').addEventListener('pointerdown', () => {
-      toolbarTaskID = document.activeElement?.closest('.daily-task')?.dataset.task;
-    });
-    document.getElementById('toolbar').addEventListener('mousedown', (e) => {
+    const toolbar = document.getElementById('toolbar');
+    const dailyEditor = document.getElementById('daily-editor');
+    let dailyField = null;
+    let focusAtInteraction = null;
+    function editableDailyField(target) {
+      return dailyEditor.contains(target)
+        ? target.closest('.daily-task textarea, .daily-notes textarea')
+        : null;
+    }
+    function trackDailyField(event) {
+      if (toolbar.contains(event.target)) return;
+      // Safari can leave focus on the previous textarea when a plan button is tapped.
+      focusAtInteraction = document.activeElement;
+      dailyField = editableDailyField(event.target);
+    }
+    document.addEventListener('focusin', trackDailyField, true);
+    document.addEventListener('pointerdown', trackDailyField, true);
+    document.addEventListener('click', trackDailyField, true);
+    document.addEventListener('input', trackDailyField, true);
+    toolbar.addEventListener('mousedown', (e) => {
       if (e.target.closest('button')) e.preventDefault();
     });
-    document.getElementById('toolbar').addEventListener('click', (e) => {
+    toolbar.addEventListener('click', (e) => {
       const btn = e.target.closest('button[data-action]');
       if (!btn || btn.disabled) return;
       const action = btn.dataset.action;
       if (currentPage().pageKind === 'dailyPlanner') {
         if (action === 'undo' || action === 'redo') { planner.history(action); return; }
-        const taskID = document.activeElement?.closest('.daily-task')?.dataset.task || (e.detail > 0 && toolbarTaskID);
-        toolbarTaskID = null;
-        if (action === 'checklist' && taskID) { planner.toggleTaskStyle(taskID); return; }
-        if (document.activeElement?.closest('#daily-editor textarea, #daily-editor .daily-time-value') && !document.activeElement.closest('.daily-notes')) return;
+        // A background or embedded document can change activeElement without dispatching focusin.
+        const focus = document.activeElement;
+        const movedFocus = focus !== focusAtInteraction && focus !== document.body && !toolbar.contains(focus);
+        const field = movedFocus ? editableDailyField(focus) : dailyField;
+        if (!dailyEditor.contains(field)) return;
+        const task = field.closest('.daily-task');
+        if (task) {
+          if (action === 'checklist') planner.toggleTaskStyle(task.dataset.task);
+          return;
+        }
         if (!journalNotes || journalNotes.pageID !== currentPage().id) return;
       }
       switch (action) {
