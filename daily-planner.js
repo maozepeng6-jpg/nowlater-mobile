@@ -35,8 +35,9 @@ const DailyPlanner = (() => {
         return true;
       });
     }
-    const interval = item => minute(item.startMinute) && minute(item.endMinute);
-    return entries(day.tasks, item => typeof item.done === 'boolean') &&
+    const interval = item => minute(item.startMinute) && minute(item.endMinute) &&
+      (item.taskID == null || typeof item.taskID === 'string' && uuidPattern.test(item.taskID));
+    return entries(day.tasks, item => typeof item.done === 'boolean' && (item.isChecklist == null || typeof item.isChecklist === 'boolean')) &&
       entries(day.planned, interval) && entries(day.actual, interval);
   }
 
@@ -64,15 +65,22 @@ const DailyPlanner = (() => {
     const records = recordMap(page.dailyRecords);
     if (validRecord(key, records[key])) return copy(records[key].day);
     const previous = savedDates(records).filter(date => date < key).sort().pop();
-    const tasks = previous ? records[previous].day.tasks.filter(task => !task.done && task.text.trim()) : [];
+    const tasks = previous ? records[previous].day.tasks.filter(task => task.isChecklist !== false && !task.done && task.text.trim()) : [];
     return { dateID: key, ...(page.title ? { pageTitle: page.title } : {}),
       tasks: copy(tasks), planned: [], actual: [], notes: '' };
   }
 
   function meaningful(day) {
     const interval = item => item.startMinute != null || item.endMinute != null || item.text.trim();
-    const clean = { ...day, tasks: day.tasks.filter(item => item.done || item.text.trim()),
-      planned: day.planned.filter(interval), actual: day.actual.filter(interval) };
+    const tasks = day.tasks.filter(item => item.done || item.text.trim());
+    const planned = day.planned.map(item => {
+      if (!item.taskID || linkedTask(tasks, item)) return item;
+      const detached = { ...item };
+      delete detached.taskID;
+      return detached;
+    });
+    const clean = { ...day, tasks, planned: planned.filter(item => item.taskID || interval(item)),
+      actual: day.actual.filter(interval) };
     if (!usableNoteLines(day)) {
       delete clean.noteLines;
       if (!day.notes.trim()) clean.notes = '';
@@ -80,20 +88,29 @@ const DailyPlanner = (() => {
     return clean;
   }
 
+  function linkedTask(tasks, interval) {
+    return interval.taskID && tasks.find(task => task.id.toLowerCase() === interval.taskID.toLowerCase());
+  }
+
+  function markText(task) {
+    return task && task.isChecklist !== false ? (task.done ? '☑ ' : '☐ ') : '';
+  }
+
   function plainText(day, lang) {
     const zh = lang === 'zh';
-    const timing = item => {
-      if (item.startMinute == null && item.endMinute == null) return item.text;
+    const timing = (item, task) => {
+      const text = markText(task) + item.text;
+      if (item.startMinute == null && item.endMinute == null) return text;
       const next = item.startMinute != null && item.endMinute != null && item.endMinute < item.startMinute;
       return (clock(item.startMinute) + '–' + clock(item.endMinute)
-        + (next ? (zh ? '（次日）' : ' (+1 day)') : '') + ' ' + item.text).trimEnd();
+        + (next ? (zh ? '（次日）' : ' (+1 day)') : '') + ' ' + text).trimEnd();
     };
     const section = (name, lines) => [name, ...lines].join('\n');
     const clean = meaningful(day);
     return [formatDate(day.dateID, lang),
-      section(zh ? '待办' : 'Tasks', clean.tasks.map((task, i) => `${i + 1}. ${task.done ? '☑' : '☐'} ${task.text}`)),
-      section(zh ? '计划' : 'Planned', clean.planned.map(timing)),
-      section(zh ? '实际' : 'Actual', clean.actual.map(timing)),
+      section(zh ? '待办' : 'Tasks', clean.tasks.map(task => markText(task) + task.text)),
+      section(zh ? '计划' : 'Planned', clean.planned.map(item => timing(item, linkedTask(clean.tasks, item)))),
+      section(zh ? '实际' : 'Actual', clean.actual.map(item => timing(item))),
       section(zh ? '随写' : 'Notes', clean.notes ? [clean.notes] : [])].join('\n\n') + '\n';
   }
 
@@ -119,7 +136,7 @@ const DailyPlanner = (() => {
     return notesText(lines) === day.notes;
   }
 
-  function editor({ page, lang, uuid, stamp, save, modal, close, serialize, mountNotes, historyChanged }) {
+  function editor({ page, lang, uuid, stamp, save, serialize, mountNotes, historyChanged }) {
     let selected = null;
     let snapshot = null;
     let lastToday = dateKey();
@@ -127,7 +144,7 @@ const DailyPlanner = (() => {
     const drafts = new Map();
     const histories = new Map();
     let activeHistory = null;
-    let restore = null;
+    let restore = null, toggleTaskStyle = null;
     const label = (zh, en) => lang() === 'zh' ? zh : en;
     function element(tag, classes, text) {
       const node = document.createElement(tag);
@@ -157,7 +174,7 @@ const DailyPlanner = (() => {
       return draft;
     }
     function makeItem(group) {
-      return group === 'tasks' ? { id: uuid(), text: '', done: false } : { id: uuid(), text: '' };
+      return group === 'tasks' ? { id: uuid(), text: '', done: false, isChecklist: false } : { id: uuid(), text: '' };
     }
 
     function render(force = false) {
@@ -184,9 +201,16 @@ const DailyPlanner = (() => {
         const current = page();
         if (current.id !== owner.id || current.pageKind !== 'dailyPlanner' || !host.isConnected ||
             session(current, key) !== draft) return false;
+        if (key !== dateKey() && !(selected?.pageID === owner.id && selected.key === key)) return false;
         const previous = meaningful(day);
         const original = serialize(previous);
+        const taskCount = day.tasks.length;
         change(day);
+        if (day.tasks.length < taskCount) {
+          for (const slot of day.planned) {
+            if (slot.taskID && !linkedTask(day.tasks, slot)) delete slot.taskID;
+          }
+        }
         const clean = meaningful(day);
         if (serialize(clean) !== original) {
           if (!restoring) {
@@ -261,6 +285,7 @@ const DailyPlanner = (() => {
         function split(event) {
           event.preventDefault();
           const next = makeItem(group);
+          if (group === 'tasks') next.isChecklist = item.isChecklist !== false;
           const before = input.value.slice(0, input.selectionStart);
           next.text = input.value.slice(input.selectionEnd);
           if (!commit(day => {
@@ -283,17 +308,17 @@ const DailyPlanner = (() => {
             if (index > 0) placeCaret(rows[index - 1], true);
             return;
           }
-          if (!draft.unmarked.has(item.id)) {
+          if ((group !== 'tasks' || item.isChecklist !== false) && !draft.unmarked.has(item.id)) {
             draft.unmarked.add(item.id);
             row.classList.add('is-unmarked');
             return;
           }
           if (rows.length === 1) {
             // Keep the last field available while removing its saved completion or time range.
-            if (item.done || item.startMinute != null || item.endMinute != null) {
+            if (item.done || item.taskID || item.startMinute != null || item.endMinute != null) {
               commit(() => {
                 if (group === 'tasks') item.done = false;
-                else { delete item.startMinute; delete item.endMinute; }
+                else { delete item.taskID; delete item.startMinute; delete item.endMinute; }
               });
               render(true);
               placeCaret(item, false);
@@ -324,22 +349,45 @@ const DailyPlanner = (() => {
         return input;
       }
       const taskList = section(label('待办', 'Tasks'));
+      let planColumn;
+      function scheduleTask(task, index, openSlot = false) {
+        if (!task.text.trim()) return;
+        const scheduled = commit(draftDay => {
+          const rows = draftDay.planned;
+          const slot = rows[index];
+          if (openSlot && slot && !slot.taskID && !slot.text) {
+            slot.taskID = task.id;
+            slot.text = task.text;
+          } else {
+            rows.splice(index, 0, { id: uuid(), taskID: task.id, text: task.text });
+          }
+        });
+        if (scheduled) render(true);
+      }
       function taskRow(item, index) {
         const row = element('div', 'daily-task' + (item.done ? ' finished' : ''));
         row.dataset.task = item.id;
-        const mark = button('daily-mark', item.done ? '✓' : String(index + 1),
-          label('切换完成，拖动调整顺序', 'Toggle completion, drag to reorder'), () => {
-            if (suppressClick) return;
-            commit(() => { item.done = !item.done; });
-            render(true);
-          });
+        const mark = button('daily-mark', item.done ? '✓' : '', label('切换完成', 'Toggle completion'), () => {
+          if (suppressClick) return;
+          commit(() => { item.done = !item.done; });
+          render(true);
+        });
         mark.setAttribute('aria-pressed', String(item.done));
-        let pointer = null, start = 0, dragging = false, suppressClick = false;
-        mark.onpointerdown = event => {
+        let pointer = null, startX = 0, startY = 0, dragging = false, suppressClick = false;
+        let touchHold, capture, preview, drop, scrollFrame = 0, pointerX, pointerY;
+        const startDrag = () => { dragging = true; row.classList.add('moving'); };
+        row.onpointerdown = event => {
           if (!event.isPrimary || event.button !== 0) return;
-          pointer = event.pointerId; start = event.clientY; dragging = false; suppressClick = false;
-          mark.setPointerCapture(pointer);
+          pointer = event.pointerId;
+          startX = event.clientX;
+          startY = event.clientY;
+          suppressClick = false;
+          capture = event.target;
+          capture.setPointerCapture(pointer);
+          if (event.pointerType === 'touch') touchHold = setTimeout(startDrag, 320);
         };
+        row.addEventListener('touchmove', event => { if (dragging) event.preventDefault(); }, {passive: false});
+        row.oncontextmenu = event => { if (dragging) event.preventDefault(); };
         function moveTo(index) {
           commit(day => {
             const rows = day.tasks;
@@ -348,79 +396,193 @@ const DailyPlanner = (() => {
           });
           render(true);
         }
-        mark.onkeydown = event => {
-          if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return;
-          event.preventDefault();
-          moveTo(Math.max(0, Math.min(day.tasks.length - 1, index + (event.key === 'ArrowUp' ? -1 : 1))));
-          host.querySelector('[data-task="' + item.id + '"] .daily-mark')?.focus();
+        row.onkeydown = event => {
+          if (event.target !== mark && !event.altKey) return;
+          if (event.key === 'ArrowRight' && item.text.trim()) {
+            event.preventDefault();
+            const last = day.planned.at(-1);
+            const blank = !last?.taskID && !last?.text;
+            scheduleTask(item, blank ? day.planned.length - 1 : day.planned.length, blank);
+          } else if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
+            event.preventDefault();
+            moveTo(Math.max(0, Math.min(day.tasks.length - 1, index + (event.key === 'ArrowUp' ? -1 : 1))));
+            if (item.isChecklist === false) focusField(item.id);
+            else host.querySelector('[data-task="' + item.id + '"] .daily-mark')?.focus();
+          }
         };
-        mark.onpointermove = event => {
-          if (event.pointerId !== pointer || (!dragging && Math.abs(event.clientY - start) < 5)) return;
-          dragging = true; row.classList.add('moving');
+        function clearPlanPreview() {
+          preview?.remove();
+          preview = null;
+          planColumn.querySelector('.is-drop-slot')?.classList.remove('is-drop-slot');
+          drop = null;
+        }
+        const contains = (rect, x, y) => x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom;
+        function planTarget(x, y) {
+          if (!item.text.trim() || !contains(planColumn.getBoundingClientRect(), x, y)) return null;
+          if (preview && contains(preview.getBoundingClientRect(), x, y)) return drop;
+          const rows = [...planColumn.querySelectorAll('.daily-interval')];
+          for (const [index, node] of rows.entries()) {
+            const rect = node.getBoundingClientRect();
+            const slot = day.planned[index];
+            if (y >= rect.top && y < rect.bottom && !slot.taskID && !slot.text) return { index, open: true };
+            if (y < rect.top + rect.height / 2) return { index, open: false };
+          }
+          return { index: rows.length, open: false };
+        }
+        function showPlanPreview(next) {
+          if (next?.index === drop?.index && next?.open === drop?.open) return;
+          clearPlanPreview();
+          if (!next) return;
+          drop = next;
+          const target = planColumn.querySelectorAll('.daily-interval')[drop.index];
+          if (drop.open) target.classList.add('is-drop-slot');
+          else {
+            preview = element('div', 'daily-plan-gap');
+            preview.setAttribute('aria-hidden', 'true');
+            planColumn.insertBefore(preview, target || null);
+          }
+        }
+        function scrollAtEdge() {
+          scrollFrame = 0;
+          if (!dragging || !row.isConnected) return;
           const surface = document.getElementById('note-surface');
           const rect = surface.getBoundingClientRect();
-          if (event.clientY < rect.top + 32) surface.scrollTop -= 12;
-          if (event.clientY > rect.bottom - 32) surface.scrollTop += 12;
-          const target = [...taskList.querySelectorAll('[data-task]')].find(node => {
-            const box = node.getBoundingClientRect();
-            return event.clientY >= box.top && event.clientY <= box.bottom;
-          });
+          const delta = pointerY < rect.top + 32 ? -9 : pointerY > rect.bottom - 32 ? 9 : 0;
+          const previous = surface.scrollTop;
+          surface.scrollTop += delta;
+          if (previous !== surface.scrollTop) {
+            showPlanPreview(planTarget(pointerX, pointerY));
+            scrollFrame = requestAnimationFrame(scrollAtEdge);
+          }
+        }
+        row.onpointermove = event => {
+          if (event.pointerId !== pointer) return;
+          const travelled = Math.hypot(event.clientX - startX, event.clientY - startY);
+          if (!dragging && event.pointerType === 'touch') {
+            if (travelled > 7) clearTimeout(touchHold);
+            return;
+          }
+          if (!dragging && travelled < 6) return;
+          if (!dragging && capture.tagName === 'TEXTAREA' && contains(row.getBoundingClientRect(), event.clientX, event.clientY)) return;
+          if (!dragging) startDrag();
+          pointerX = event.clientX;
+          pointerY = event.clientY;
+          if (!scrollFrame) scrollFrame = requestAnimationFrame(scrollAtEdge);
+          showPlanPreview(planTarget(event.clientX, event.clientY));
+          if (drop) return;
+          const target = [...taskList.querySelectorAll('[data-task]')].find(node =>
+            contains(node.getBoundingClientRect(), event.clientX, event.clientY));
           if (target && target !== row) {
             const after = !!(row.compareDocumentPosition(target) & Node.DOCUMENT_POSITION_FOLLOWING);
             if (after) target.after(row); else target.before(row);
-            if (!mark.hasPointerCapture(pointer)) mark.setPointerCapture(pointer);
+            capture.setPointerCapture(pointer);
           }
         };
         const end = (event, cancel) => {
-          if (pointer == null || event.pointerId !== pointer) return;
+          if (event.pointerId !== pointer) return;
+          clearTimeout(touchHold);
+          cancelAnimationFrame(scrollFrame);
           pointer = null;
           if (!dragging) return;
+          dragging = false;
           suppressClick = true;
           row.classList.remove('moving');
-          if (cancel) render(true);
-          else moveTo([...taskList.querySelectorAll('[data-task]')].indexOf(row));
+          const destination = cancel ? null : planTarget(event.clientX, event.clientY);
+          clearPlanPreview();
+          if (destination) scheduleTask(item, destination.index, destination.open);
+          else if (!cancel && contains(taskList.getBoundingClientRect(), event.clientX, event.clientY)) {
+            moveTo([...taskList.querySelectorAll('[data-task]')].indexOf(row));
+          } else render(true);
         };
-        mark.onpointerup = event => end(event, false);
-        mark.onpointercancel = event => end(event, true);
-        row.append(mark, rowInput('tasks', item, row, label('待办事项', 'Task')));
+        row.onpointerup = event => end(event, false);
+        row.onpointercancel = event => end(event, true);
+        if (item.isChecklist !== false) row.append(mark);
+        row.append(rowInput('tasks', item, row, label('待办事项', 'Task')));
         return row;
       }
+      toggleTaskStyle = id => {
+        const item = day.tasks.find(task => task.id === id);
+        if (!item || !commit(() => { item.isChecklist = item.isChecklist === false; item.done = false; })) return false;
+        draft.unmarked.delete(id);
+        render(true);
+        focusField(id);
+        return true;
+      };
       day.tasks.forEach((item, index) => taskList.append(taskRow(item, index)));
       host.append(taskList);
       const columns = element('div', 'daily-columns');
       for (const group of ['planned', 'actual']) {
         const block = section(group === 'planned' ? label('计划', 'Planned') : label('实际', 'Actual'));
+        if (group === 'planned') planColumn = block;
         for (const item of day[group]) {
           const row = element('div', 'daily-interval');
+          row.dataset.interval = item.id;
           const times = element('div', 'daily-times');
-          const empty = item.startMinute == null && item.endMinute == null;
-          const endpoints = empty ? ['startMinute'] : ['startMinute', 'endMinute'];
-          for (const prop of endpoints) {
-            if (prop === 'endMinute') times.append(element('span', 'daily-time-separator', '–'));
-            const name = empty ? label('设置时段', 'Set time range') : prop === 'startMinute'
-              ? label('开始时间', 'Start time') : label('结束时间', 'End time');
-            const time = button('daily-time', item[prop] == null ? '' : clock(item[prop]), name, () => {
-              pickTime(item, prop, changes => {
-                if (page().id !== owner.id || (selected?.key !== key && dateKey() !== key)) return;
-                commit(() => {
-                  for (const [endpoint, minute] of Object.entries(changes)) {
-                    if (minute == null) delete item[endpoint];
-                    else item[endpoint] = minute;
-                  }
-                });
-                render(true);
-              }, modal, close, label);
-            });
-            time.dataset.endpoint = prop;
-            if (item[prop] == null) {
-              const icon = element('span', 'daily-clock-icon');
-              icon.setAttribute('aria-hidden', 'true');
-              time.append(icon);
+          for (const prop of ['startMinute', 'endMinute']) {
+            const title = prop === 'startMinute' ? label('开始时间', 'Start time') : label('结束时间', 'End time');
+            const endpoint = element('div', 'daily-time');
+            endpoint.dataset.endpoint = prop;
+            endpoint.setAttribute('role', 'group');
+            endpoint.setAttribute('aria-label', title);
+            const field = element('input', 'daily-time-value');
+            field.type = 'text';
+            field.inputMode = 'numeric';
+            field.autocomplete = 'off';
+            field.maxLength = 5;
+            field.dataset.focus = item.id + '-' + prop;
+            field.setAttribute('aria-label', title);
+            function display() {
+              field.hidden = item[prop] == null;
+              field.value = field.hidden ? '' : clock(item[prop]);
             }
-            times.append(time);
+            function setMinute(value) {
+              if (value === item[prop] || (value == null && item[prop] == null)) return;
+              commit(() => {
+                if (value == null) delete item[prop];
+                else item[prop] = value;
+              });
+            }
+            function readField() {
+              const raw = field.value.trim();
+              const parts = /^(\d{1,2}):?(\d{2})$/.exec(raw);
+              if (!raw) setMinute(null);
+              else if (parts && +parts[1] < 24 && +parts[2] < 60) setMinute(+parts[1] * 60 + +parts[2]);
+            }
+            field.onfocus = () => field.select();
+            field.oninput = readField;
+            field.onblur = field.onchange = () => { readField(); display(); };
+            field.onkeydown = event => {
+              if (event.key === 'Escape') { display(); field.blur(); }
+              else if (event.key === 'Enter') { event.preventDefault(); field.blur(); }
+            };
+            const arrows = element('span', 'daily-time-arrows');
+            for (const step of [1, -1]) {
+              const action = step === 1 ? label('增加一分钟', 'Increase one minute') : label('减少一分钟', 'Decrease one minute');
+              const arrow = button('daily-time-step', '', title + ' · ' + action, () => {
+                const now = new Date();
+                const start = item[prop] ?? (prop === 'endMinute' ? item.startMinute : null) ?? now.getHours() * 60 + now.getMinutes();
+                setMinute((start + step + 1440) % 1440);
+                display();
+              });
+              arrow.dataset.step = String(step);
+              arrows.append(arrow);
+            }
+            display();
+            endpoint.append(field, arrows);
+            times.append(endpoint);
           }
-          row.append(times, rowInput(group, item, row,
-            group === 'planned' ? label('计划内容', 'Plan') : label('实际内容', 'Actual activity')));
+          const content = element('div', 'daily-interval-body');
+          const source = group === 'planned' ? linkedTask(day.tasks, item) : null;
+          if (source && source.isChecklist !== false) {
+            const check = button('daily-linked-mark', source.done ? '✓' : '', label('切换关联待办完成状态', 'Toggle linked task completion'), () => {
+              commit(() => { source.done = !source.done; });
+              render(true);
+            });
+            check.setAttribute('aria-pressed', String(source.done));
+            content.append(check);
+          }
+          content.append(rowInput(group, item, row, group === 'planned' ? label('计划内容', 'Plan') : label('实际内容', 'Actual activity')));
+          row.append(times, content);
           block.append(row);
         }
         columns.append(block);
@@ -465,11 +627,11 @@ const DailyPlanner = (() => {
         if (input && selection) input.setSelectionRange(...selection);
       }
     }
-    return { render, canUndo: () => Boolean(activeHistory?.undo.length),
+    return { render, toggleTaskStyle: id => toggleTaskStyle?.(id), canUndo: () => Boolean(activeHistory?.undo.length),
       canRedo: () => Boolean(activeHistory?.redo.length), history: action => restore?.(action),
       editingChanged(next) {
       const owner = page();
-      if (!document.activeElement?.closest('#daily-editor textarea')) return false;
+      if (!document.activeElement?.closest('#daily-editor textarea, #daily-editor .daily-time-value')) return false;
       if (!next || owner.id !== next.id || next.pageKind !== 'dailyPlanner') return true;
       const key = selected?.pageID === owner.id ? selected.key : dateKey();
       return serialize(dayFor(owner, key)) !== serialize(dayFor(next, key));
@@ -477,58 +639,5 @@ const DailyPlanner = (() => {
       reset() { selected = null; snapshot = null; activeHistory = null; restore = null; } };
   }
 
-  function pickTime(item, initial, change, modal, close, label) {
-    modal('<div class="daily-clock-endpoints" role="group"></div><div class="daily-clock-picker"></div><div class="btn-row" id="daily-clock-actions"></div>');
-    const endpoints = document.querySelector('.daily-clock-endpoints');
-    endpoints.setAttribute('aria-label', label('时段', 'Time range'));
-    const container = document.querySelector('.daily-clock-picker');
-    const selects = [24, 60].map((length, index) => {
-      const select = document.createElement('select');
-      select.setAttribute('aria-label', index ? label('分钟', 'Minute') : label('小时', 'Hour'));
-      for (let n = 0; n < length; n++) select.add(new Option(pad(n), String(n)));
-      if (index) container.append(':');
-      container.append(select);
-      return select;
-    });
-    const tabs = {};
-    const changes = {};
-    let active;
-    const now = new Date();
-    const currentMinute = now.getHours() * 60 + now.getMinutes();
-    const readMinute = () => Number(selects[0].value) * 60 + Number(selects[1].value);
-    function activate(endpoint) {
-      active = endpoint;
-      const minute = changes[endpoint] ?? item[endpoint] ?? currentMinute;
-      selects[0].value = String(Math.floor(minute / 60));
-      selects[1].value = String(minute % 60);
-      for (const [key, tab] of Object.entries(tabs)) tab.setAttribute('aria-pressed', String(key === active));
-    }
-    for (const [endpoint, title] of [['startMinute', label('开始时间', 'Start time')], ['endMinute', label('结束时间', 'End time')]]) {
-      const tab = document.createElement('button');
-      tab.type = 'button';
-      tab.textContent = title;
-      tab.dataset.clockEndpoint = endpoint;
-      tab.onclick = () => activate(endpoint);
-      tabs[endpoint] = tab;
-      endpoints.append(tab);
-    }
-    activate(initial);
-    for (const select of selects) select.onchange = () => { changes[active] = readMinute(); };
-    const actions = document.getElementById('daily-clock-actions');
-    for (const [action, text] of [['clear', label('清除', 'Clear')], ['cancel', label('取消', 'Cancel')], ['save', label('确定', 'Set')]]) {
-      const button = document.createElement('button');
-      button.type = 'button';
-      button.className = 'btn' + (action === 'save' ? ' primary' : '');
-      button.textContent = text;
-      button.dataset.clock = action;
-      button.onclick = () => {
-        close();
-        if (action === 'cancel') return;
-        changes[active] = action === 'clear' ? null : readMinute();
-        change(changes);
-      };
-      actions.append(button);
-    }
-  }
   return { editor, dateKey, formatDate, mergeRecords, dayFor, meaningful, plainText, usableNoteLines, notesText };
 })();

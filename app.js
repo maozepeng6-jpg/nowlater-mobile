@@ -694,7 +694,7 @@
   let journalNotes = null;
   const planner = DailyPlanner.editor({
     page: currentPage, lang: () => lang, uuid, stamp: stampAfter,
-    save: () => markChanged(false), mountNotes: mountJournalNotes, historyChanged: updateUndoButtons, modal: openModal, close: closeModal, serialize: canonicalStringify
+    save: () => markChanged(false), mountNotes: mountJournalNotes, historyChanged: updateUndoButtons, serialize: canonicalStringify
   });
 
   function loadConfig() {
@@ -2572,6 +2572,10 @@
       }
     };
 
+    let toolbarTaskID;
+    document.getElementById('toolbar').addEventListener('pointerdown', () => {
+      toolbarTaskID = document.activeElement?.closest('.daily-task')?.dataset.task;
+    });
     document.getElementById('toolbar').addEventListener('mousedown', (e) => {
       if (e.target.closest('button')) e.preventDefault();
     });
@@ -2581,7 +2585,10 @@
       const action = btn.dataset.action;
       if (currentPage().pageKind === 'dailyPlanner') {
         if (action === 'undo' || action === 'redo') { planner.history(action); return; }
-        if (document.activeElement?.closest('#daily-editor textarea') && !document.activeElement.closest('.daily-notes')) return;
+        const taskID = document.activeElement?.closest('.daily-task')?.dataset.task || (e.detail > 0 && toolbarTaskID);
+        toolbarTaskID = null;
+        if (action === 'checklist' && taskID) { planner.toggleTaskStyle(taskID); return; }
+        if (document.activeElement?.closest('#daily-editor textarea, #daily-editor .daily-time-value') && !document.activeElement.closest('.daily-notes')) return;
         if (!journalNotes || journalNotes.pageID !== currentPage().id) return;
       }
       switch (action) {
@@ -2620,9 +2627,21 @@
       };
     }
 
+    let midnightTimer;
+    function refreshDay() {
+      if (planner.tick()) renderAll();
+      const now = new Date();
+      const midnight = new Date(now);
+      midnight.setHours(24, 0, 0, 0);
+      clearTimeout(midnightTimer);
+      midnightTimer = setTimeout(refreshDay, Math.max(1, midnight - now));
+    }
+    refreshDay();
+    window.addEventListener('pageshow', refreshDay);
+    window.addEventListener('focus', refreshDay);
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState === 'visible') {
-        if (planner.tick()) renderAll();
+        refreshDay();
         syncWithCloud(false);
       }
       else if (state.dirty) syncWithCloud(true);

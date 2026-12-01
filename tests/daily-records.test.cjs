@@ -4,7 +4,7 @@ const path = require('node:path');
 const { test } = require('node:test');
 const vm = require('node:vm');
 const source = readFileSync(path.join(__dirname, '..', 'daily-planner.js'), 'utf8');
-const { dayFor, mergeRecords, usableNoteLines, notesText, meaningful } = vm.runInNewContext(source + '\nDailyPlanner');
+const { dayFor, mergeRecords, usableNoteLines, notesText, meaningful, plainText } = vm.runInNewContext(source + '\nDailyPlanner');
 const plain = value => JSON.parse(JSON.stringify(value));
 const prior = '2026-11-28', broken = '2026-11-29', today = '2026-11-30';
 const taskID = '11111111-1111-4111-8111-111111111111';
@@ -86,4 +86,20 @@ test('formatted note rows round-trip with a plain-text projection, including emp
   assert.equal(meaningful(legacy).noteLines, undefined);
   assert.equal(meaningful(legacy).notes, legacy.notes);
   assert.equal(dayFor({dailyRecords: {[today]: {day, updatedAt: 5}}}, '2026-12-01').noteLines, undefined);
+});
+
+test('only open checklist tasks carry over and planned copies follow their source checkbox without numbering', () => {
+  const source = {id:taskID, text:'Legacy', done:false};
+  const plainTask = {id:'22222222-2222-4222-8222-222222222222', text:'Ordinary', done:false, isChecklist:false};
+  const completed = {id:'33333333-3333-4333-8333-333333333333', text:'Complete', done:true, isChecklist:true};
+  const slot = {id:'44444444-4444-4444-8444-444444444444', taskID:taskID, text:'My copy', startMinute:540};
+  const day = {...record(prior, 'Legacy').day, tasks:[plainTask,completed,source], planned:[slot]};
+  const page = {dailyRecords:{[prior]:{day,updatedAt:20}}};
+  assert.deepEqual(plain(dayFor(page, today).tasks), [source]);
+  const rendered = plainText(day, 'en');
+  assert.ok(rendered.includes('\nOrdinary\n☑ Complete\n☐ Legacy') && rendered.includes('☐ My copy'));
+  const reordered = {...day,tasks:[source,plainTask,completed]};
+  assert.deepEqual(plain(meaningful(reordered).planned), [slot]);
+  const deleted = meaningful({...day,tasks:[plainTask]});
+  assert.deepEqual(plain(deleted.planned), [{id:slot.id,text:'My copy',startMinute:540}]);
 });

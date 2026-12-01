@@ -816,15 +816,6 @@ textarea.line-input.with-rules {
   font-variant-numeric: tabular-nums;
 }
 .planner-types { gap: 7px; }
-.daily-time {
-  appearance: none;
-  border: 0;
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  cursor: pointer;
-}
-.daily-time:active { background: var(--pill-active); }
 #today-date { text-align: right; }
 #daily-editor { padding: 0 12px 24px; color-scheme: dark; }
 .daily-section { min-width: 0; margin: 0 0 18px; }
@@ -853,34 +844,42 @@ textarea.line-input.with-rules {
 .daily-columns { position: relative; display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 16px; border-block: 1px solid var(--border); }
 .daily-columns::before { content: ""; position: absolute; top: 4px; bottom: 18px; left: 50%; width: 1px; background: var(--border); pointer-events: none; }
 .daily-interval { padding: 4px 0 7px; }
-.daily-times { color: var(--text-muted); min-height: 34px; font-size: 11px; gap: 2px; }
-.daily-time { color: rgba(255,255,255,.74); padding: 3px 2px; min-height: 32px; font-size: 13px; font-variant-numeric: tabular-nums; white-space: nowrap; }
-.daily-time:has(.daily-clock-icon) { min-width: 29px; }
-.daily-clock-icon {
-  display: inline-block; position: relative; width: 14px; height: 14px;
-  border: 1.3px solid currentColor; border-radius: 50%; vertical-align: middle;
+.daily-interval-body { display: flex; align-items: flex-start; gap: 5px; }
+.daily-linked-mark {
+  display: inline-grid; place-items: center; flex: 0 0 auto; min-width: 18px; height: 18px;
+  margin-top: 7px; padding: 0; background: transparent; cursor: pointer; border: 1px solid var(--text-muted); border-radius: 20px;
+  color: var(--text-muted); font-size: 11px; font-variant-numeric: tabular-nums;
 }
-.daily-clock-icon::after {
-  content: ""; position: absolute; width: 4px; height: 5px; top: 2px; left: 5px;
-  border-left: 1.2px solid currentColor; border-bottom: 1.2px solid currentColor; border-bottom-left-radius: 1px;
+.daily-interval.is-drop-slot, .daily-plan-gap { background: var(--surface-elevated); border-radius: 6px; }
+.daily-plan-gap { height: 30px; pointer-events: none; }
+.daily-times { min-height: 36px; gap: 5px; color: var(--text-muted); }
+.daily-time, .daily-time-arrows { display: inline-flex; align-items: center; }
+.daily-time-arrows { flex-direction: column; }
+.daily-time-value {
+  width: 5ch; margin: 0; padding: 0; background: transparent; border: 0;
+  color: inherit; font-family: inherit; font-size: 13px; line-height: 1.4;
+  font-variant-numeric: tabular-nums; text-align: center;
 }
-.daily-clock-endpoints { display: flex; gap: 3px; }
-.daily-clock-endpoints button {
-  flex: 1; min-height: 34px; border: 0; border-radius: 7px;
-  background: transparent; color: var(--text-muted); font: inherit; cursor: pointer;
+.daily-time-step {
+  display: grid; place-items: center; width: 24px; height: 20px;
+  padding: 0; background: transparent; border: 0; color: inherit; cursor: pointer;
+  touch-action: manipulation;
 }
-.daily-clock-endpoints button[aria-pressed="true"] { background: var(--pill-active); color: var(--text); }
+.daily-time-step::before {
+  content: ''; width: 5px; height: 5px; border-top: 1.4px solid; border-left: 1.4px solid;
+  transform: translateY(2px) rotate(45deg);
+}
+.daily-time-step[data-step="-1"]::before { transform: translateY(-2px) rotate(225deg); }
+.daily-time-step:focus-visible, .daily-time-value:focus-visible { outline: 1px solid var(--text-muted); }
 .daily-notes { min-height: 86px; }
 .daily-notes .note-row, .daily-notes .table-row { padding-inline: 0; }
 .daily-notes .note-row.is-focused { background: transparent; }
 .daily-history { justify-content: space-between; font-size: 13px; color: var(--text-muted); }
-.daily-history select, .daily-clock-picker select {
+.daily-history select {
   min-height: 34px; background: var(--surface-elevated); color: var(--text); border: 1px solid var(--border);
   border-radius: 6px; padding: 2px 8px; font-family: inherit; font-size: 14px;
 }
-.daily-clock-picker { display: flex; justify-content: center; align-items: center; gap: 10px; padding: 14px 0; }
-.daily-clock-picker select { font-size: 18px; min-height: 42px; }
 @media (max-width: 360px) {
   .daily-columns { gap: 8px; }
-  .daily-time { font-size: 12px; }
+  .daily-time-value { font-size: 12px; }
 }
