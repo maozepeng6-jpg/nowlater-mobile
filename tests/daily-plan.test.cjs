@@ -48,7 +48,9 @@ test('planned entries are read-only, delete as a whole, and share a compact edit
     check(!arrows(row,'startMinute').offsetWidth && !arrows(row,'endMinute').offsetWidth &&
       field(row,'endMinute').getBoundingClientRect().right - field(row,'startMinute').getBoundingClientRect().left < 100,
       'Idle range exposes arrows or leaves excess spacing');
-    check(arrows(rows()[1],'startMinute').offsetWidth && arrows(rows()[1],'endMinute').offsetWidth, 'Empty endpoints need visible steppers');
+    check(arrows(rows()[1],'startMinute').offsetWidth && arrows(rows()[1],'endMinute').offsetWidth &&
+      win.getComputedStyle(rows()[1].querySelector('.daily-time-dash')).visibility === 'hidden', 'Empty endpoints should show only steppers');
+    check(win.getComputedStyle(time.querySelector('.daily-time-dash')).visibility === 'visible', 'The separator should appear for a set range');
     await mouse(field(row,'startMinute'));
     check(arrows(row,'startMinute').offsetWidth && !arrows(row,'endMinute').offsetWidth, 'Hover should reveal only its endpoint');
     await mouse(doc.querySelector('#today-date'));
@@ -96,6 +98,7 @@ test('planned entries are read-only, delete as a whole, and share a compact edit
     check(end.value === '23:45' && saved().planned[0].endMinute === 1425, 'Direct time editing did not save');
     end.focus(); end.value = ''; end.dispatchEvent(new win.Event('input', {bubbles:true})); end.blur();
     check(end.hidden && arrows(row,'endMinute').offsetWidth && saved().planned[0].endMinute == null, 'Clearing a time should restore empty steppers');
+    check(win.getComputedStyle(row.querySelector('.daily-time-dash')).visibility === 'visible', 'A one-sided range still needs its separator');
     row.click();
     row.querySelector('.daily-plan-delete').click();
     check(saved().planned.length === 1 && saved().tasks[0].text === 'Source', 'Touch delete should keep the originating task');

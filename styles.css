@@ -882,6 +882,7 @@ textarea.line-input.with-rules {
   background: transparent; color: inherit; font: inherit; text-align: center; font-variant-numeric: tabular-nums;
 }
 .daily-time-dash { font: inherit; }
+.daily-times:not(:has([data-has-value="true"])) .daily-time-dash { visibility: hidden; }
 .daily-time-step {
   display: grid; place-items: center; width: 22px; height: 15px;
   padding: 0; background: transparent; border: 0; color: inherit; cursor: pointer;
