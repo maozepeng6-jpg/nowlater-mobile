@@ -6,6 +6,15 @@ const DailyPlanner = (() => {
   const dateKey = (date = new Date()) =>
     `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
   const clock = value => value == null ? '—' : `${pad(Math.floor(value / 60))}:${pad(value % 60)}`;
+  function parseTime(text) {
+    const raw = text.trim().replace(/[０-９：]/g, char => String.fromCharCode(char.charCodeAt(0) - 0xfee0));
+    if (!raw) return null;
+    const parts = /^(\d{1,2}):(\d{2})$/.exec(raw) || /^(\d{1,2})(\d{2})$/.exec(raw) || /^(\d{1,2})$/.exec(raw);
+    if (!parts) return undefined;
+    const hour = Number(parts[1]), minute = Number(parts[2] || 0);
+    return hour < 24 && minute < 60 ? hour * 60 + minute : undefined;
+  }
+
   function formatDate(key, lang, short = false) {
     return new Intl.DateTimeFormat(lang === 'zh' ? 'zh-CN' : 'en-US', {
       ...(short ? {} : { year: 'numeric' }), month: short ? 'numeric' : 'long',
@@ -186,7 +195,7 @@ const DailyPlanner = (() => {
       probe.querySelector('.daily-plan-delete').hidden = true;
       if (!slot) probe.querySelectorAll('.daily-time').forEach(endpoint => {
         endpoint.dataset.hasValue = 'false';
-        endpoint.querySelector('input').hidden = true;
+        endpoint.querySelector('input').value = '';
       });
       probe.querySelector('.daily-linked-mark')?.remove();
       const text = probe.querySelector('.daily-plan-text');
@@ -736,49 +745,40 @@ const DailyPlanner = (() => {
             field.type = 'text';
             field.inputMode = 'numeric';
             field.autocomplete = 'off';
-            field.maxLength = 5;
+            field.placeholder = '—';
+            field.spellcheck = false;
             field.dataset.focus = item.id + '-' + prop;
             field.setAttribute('aria-label', title);
             function display() {
-              field.hidden = item[prop] == null;
-              endpoint.dataset.hasValue = String(!field.hidden);
-              field.value = field.hidden ? '' : clock(item[prop]);
+              endpoint.dataset.hasValue = String(item[prop] != null);
+              field.value = item[prop] == null ? '' : clock(item[prop]);
             }
-            function setMinute(value) {
-              if (value === item[prop] || (value == null && item[prop] == null)) return;
-              commit(() => {
-                if (value == null) delete item[prop];
-                else item[prop] = value;
-              });
-            }
-            function readField() {
-              const raw = field.value.trim();
-              const parts = /^(\d{1,2}):?(\d{2})$/.exec(raw);
-              if (!raw) setMinute(null);
-              else if (parts && +parts[1] < 24 && +parts[2] < 60) setMinute(+parts[1] * 60 + +parts[2]);
+            function submit() {
+              const value = parseTime(field.value);
+              if (value !== undefined && value !== (item[prop] ?? null)) {
+                commit(() => {
+                  if (value === null) delete item[prop];
+                  else item[prop] = value;
+                });
+              }
+              display();
             }
             field.onfocus = () => field.select();
-            field.oninput = readField;
-            field.onblur = field.onchange = () => { readField(); display(); };
+            field.onchange = field.onblur = submit;
             field.onkeydown = event => {
-              if (event.key === 'Escape') { display(); field.blur(); }
-              else if (event.key === 'Enter') { event.preventDefault(); field.blur(); }
-            };
-            const arrows = element('span', 'daily-time-arrows');
-            for (const step of [1, -1]) {
-              const action = step === 1 ? label('增加一分钟', 'Increase one minute') : label('减少一分钟', 'Decrease one minute');
-              const arrow = button('daily-time-step', '', title + ' · ' + action, () => {
-                arrow.focus({ preventScroll: true });
-                const now = new Date();
-                const start = item[prop] ?? (prop === 'endMinute' ? item.startMinute : null) ?? now.getHours() * 60 + now.getMinutes();
-                setMinute((start + step + 1440) % 1440);
+              if (event.isComposing || event.keyCode === 229) return;
+              if (event.key === 'Escape') {
+                event.preventDefault();
                 display();
-              });
-              arrow.dataset.step = String(step);
-              arrows.append(arrow);
-            }
+                field.blur();
+              } else if (event.key === 'Enter') {
+                event.preventDefault();
+                submit();
+                field.blur();
+              } else if (event.key === 'Tab') submit();
+            };
             display();
-            endpoint.append(field, arrows);
+            endpoint.append(field);
             times.append(endpoint);
           }
           const content = element('div', 'daily-interval-body');

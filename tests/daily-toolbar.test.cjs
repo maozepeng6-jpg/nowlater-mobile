@@ -37,12 +37,12 @@ test('Daily toolbar actions follow the last editor through pointer and keyboard 
       for (const previous of [task, notes]) {
         for (const takesFocus of [false, true]) {
           previous().focus();
-          const arrow = column.querySelector('[data-step="1"]');
-          press(arrow, takesFocus);
+          const time = column.querySelector('.daily-time-value');
+          press(time, takesFocus);
           const before = JSON.stringify(day());
           press(tool('checklist'), !takesFocus);
           tool('bold').click();
-          check(JSON.stringify(day()) === before, 'A time step followed by formatting changed unrelated text');
+          check(JSON.stringify(day()) === before, 'A time selection followed by formatting changed unrelated text');
         }
       }
       for (const control of [column.querySelector('textarea') || column.querySelector('.daily-interval'), column.querySelector('input.daily-time-value')]) {

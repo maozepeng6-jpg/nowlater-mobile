@@ -875,33 +875,20 @@ textarea.line-input.with-rules {
   min-height: 29px; gap: 1px; flex-wrap: nowrap; color: var(--text-muted);
   font: 13px/1.2 ui-monospace, SFMono-Regular, Menlo, monospace; font-variant-numeric: tabular-nums;
 }
-.daily-time, .daily-time-arrows { display: inline-flex; align-items: center; }
-.daily-time-arrows { flex-direction: column; }
+.daily-time { display: inline-flex; align-items: center; }
 .daily-time-value {
   box-sizing: content-box; width: 5ch; height: 28px; margin: 0; padding: 0; border: 0;
-  background: transparent; color: inherit; font: inherit; text-align: center; font-variant-numeric: tabular-nums;
+  appearance: none; outline: none; background: transparent; color: inherit; font: inherit;
+  text-align: center; font-variant-numeric: tabular-nums; cursor: text;
 }
+.daily-time-value:focus { color: var(--text); }
+.daily-time-value::placeholder { color: rgba(255,255,255,.37); opacity: 1; }
+.daily-time-value:focus::placeholder { color: transparent; }
 .daily-time-dash { font: inherit; }
-.daily-times:not(:has([data-has-value="true"])) .daily-time-dash { visibility: hidden; }
-.daily-time-step {
-  display: grid; place-items: center; width: 22px; height: 15px;
-  padding: 0; background: transparent; border: 0; color: inherit; cursor: pointer;
-  touch-action: manipulation;
-}
-.daily-time[data-has-value="true"]:not(:focus-within) .daily-time-arrows { display: none; }
-@media (hover: hover) {
-  .daily-time[data-has-value="true"]:hover:not(:focus-within) .daily-time-arrows { display: inline-flex; }
-}
+.daily-times:has([data-has-value="false"]) .daily-time-dash { visibility: hidden; }
 @media (pointer: coarse) {
-  .daily-time-step { width: 28px; height: 18px; }
   .daily-time-value, .daily-plan-delete { min-height: 34px; }
 }
-.daily-time-step::before {
-  content: ''; width: 4px; height: 4px; border-top: 1.2px solid; border-left: 1.2px solid;
-  transform: translateY(1px) rotate(45deg);
-}
-.daily-time-step[data-step="-1"]::before { transform: translateY(-1px) rotate(225deg); }
-.daily-time-step:focus-visible, .daily-time-value:focus-visible { outline: 1px solid var(--text-muted); }
 .daily-notes { min-height: 86px; }
 .daily-notes .note-row, .daily-notes .table-row { padding-inline: 0; }
 .daily-notes .note-row.is-focused { background: transparent; }
