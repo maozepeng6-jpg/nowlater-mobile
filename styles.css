@@ -818,7 +818,7 @@ textarea.line-input.with-rules {
 .planner-types { gap: 7px; }
 #today-date { text-align: right; }
 #daily-editor { padding: 0 12px 24px; color-scheme: dark; }
-.daily-section { min-width: 0; margin: 0 0 18px; }
+.daily-section { position: relative; min-width: 0; margin: 0 0 18px; }
 .daily-section-heading {
   justify-content: space-between;
   min-height: 36px;
@@ -827,7 +827,13 @@ textarea.line-input.with-rules {
 .daily-section-heading h2 { line-height: 1.4; font-size: 16px; font-weight: 650; margin: 0; }
 .daily-task { display: flex; align-items: flex-start; gap: 9px; padding: 5px 0; }
 .daily-task.is-unmarked .daily-mark, .daily-interval.is-unmarked .daily-times { display: none; }
-.daily-task.moving { background: var(--surface-elevated); border-radius: 6px; }
+.daily-task.daily-lift-source { position: absolute; width: 100%; opacity: 0; pointer-events: none; }
+.daily-task.daily-lift {
+  right: auto; max-height: none; padding: 5px 0; border: 0; border-radius: 8px;
+  background: #29292b; opacity: 1; box-shadow: 0 6px 18px rgba(0,0,0,.4);
+  will-change: transform; user-select: none;
+}
+.daily-drag-gap { pointer-events: none; }
 .daily-input {
   resize: none; display: block; width: 100%; min-width: 0; margin: 0; padding: 5px 0;
   overflow: hidden; background: transparent; border: 0; color: var(--text);
@@ -850,8 +856,8 @@ textarea.line-input.with-rules {
   margin-top: 7px; padding: 0; background: transparent; cursor: pointer; border: 1px solid var(--text-muted); border-radius: 20px;
   color: var(--text-muted); font-size: 11px; font-variant-numeric: tabular-nums;
 }
-.daily-interval.is-drop-slot, .daily-plan-gap { background: var(--surface-elevated); border-radius: 6px; }
-.daily-plan-gap { height: 30px; pointer-events: none; }
+.daily-drop-measure { position: absolute; top: 0; left: 0; width: 100%; visibility: hidden; pointer-events: none; }
+.daily-interval.is-drop-slot { min-height: var(--daily-lift-height); border-radius: 6px; background: var(--surface-elevated); }
 .daily-times { min-height: 36px; gap: 5px; color: var(--text-muted); }
 .daily-time, .daily-time-arrows { display: inline-flex; align-items: center; }
 .daily-time-arrows { flex-direction: column; }

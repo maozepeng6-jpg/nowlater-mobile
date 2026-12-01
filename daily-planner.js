@@ -136,6 +136,229 @@ const DailyPlanner = (() => {
     return notesText(lines) === day.notes;
   }
 
+  function attachTaskDrag(taskList, planColumn, day, moveTask, scheduleTask) {
+    const surface = taskList.closest('.note-surface');
+    let pointer = null, source, task, capture, delay, ghost, gap, destination;
+    let x, y, startX, startY, gripX, gripY, editing, scrollFrame, suppressClickUntil = 0;
+    const contains = (rect, x, y) => x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom;
+    const taskRows = () => [...taskList.querySelectorAll('.daily-task')].filter(node => node !== source);
+    const planRows = () => [...planColumn.querySelectorAll('.daily-interval')];
+
+    function destinationAt() {
+      if (!contains(surface.getBoundingClientRect(), x, y)) return null;
+      const tasks = contains(taskList.getBoundingClientRect(), x, y);
+      const column = tasks ? taskList : planColumn;
+      if (!tasks && (!task.text.trim() || !contains(column.getBoundingClientRect(), x, y))) return null;
+      if (gap.parentNode === column && contains(gap.getBoundingClientRect(), x, y)) return destination;
+      const rows = tasks ? taskRows() : planRows();
+      const top = column.getBoundingClientRect().top;
+      for (const [index, node] of rows.entries()) {
+        // offsetTop reports the final slot even while its neighbour animates into it.
+        const rowTop = top + node.offsetTop;
+        const slot = !tasks && day.planned[index];
+        if (slot && !slot.taskID && !slot.text && y >= rowTop && y < rowTop + node.offsetHeight) {
+          return { tasks, index, fill: true };
+        }
+        if (y < rowTop + node.offsetHeight / 2) return { tasks, index };
+      }
+      return { tasks, index: rows.length };
+    }
+
+    function cancelMovement(node) {
+      for (const animation of node.getAnimations()) {
+        if (animation.id === 'daily-move') animation.cancel();
+      }
+    }
+    function clearSlot() {
+      const slot = planColumn.querySelector('.is-drop-slot');
+      if (slot) {
+        slot.classList.remove('is-drop-slot');
+        slot.style.removeProperty('--daily-lift-height');
+      }
+    }
+    function plannedHeight(slot) {
+      // Measure inside the narrower destination, including its clock controls and optional checkbox.
+      const probe = (slot || planRows()[0]).cloneNode(true);
+      probe.className = 'daily-interval daily-drop-measure';
+      probe.inert = true;
+      probe.setAttribute('aria-hidden', 'true');
+      probe.removeAttribute('data-interval');
+      if (!slot) probe.querySelectorAll('.daily-time-value').forEach(field => { field.hidden = true; });
+      probe.querySelector('.daily-linked-mark')?.remove();
+      const input = probe.querySelector('textarea');
+      if (task.isChecklist !== false) {
+        const mark = document.createElement('button');
+        mark.className = 'daily-linked-mark';
+        mark.textContent = task.done ? '✓' : '';
+        input.before(mark);
+      }
+      input.value = task.text;
+      input.style.height = 'auto';
+      planColumn.append(probe);
+      input.style.height = input.scrollHeight + 'px';
+      const height = probe.offsetHeight;
+      probe.remove();
+      return height;
+    }
+    function show(next) {
+      if (destination?.tasks === next?.tasks && destination?.index === next?.index &&
+          destination?.fill === next?.fill) return;
+      const neighbours = [...taskRows(), ...planRows()];
+      const animate = !window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      const positions = animate ? neighbours.map(node => node.getBoundingClientRect().top) : [];
+      for (const node of neighbours) cancelMovement(node);
+      gap.remove();
+      clearSlot();
+      source.classList.toggle('daily-lift-source', Boolean(next?.tasks));
+      destination = next;
+      if (next) {
+        const column = next.tasks ? taskList : planColumn;
+        const target = (next.tasks ? taskRows() : planRows())[next.index];
+        const height = next.tasks ? ghost.style.height : plannedHeight(next.fill && target) + 'px';
+        if (next.fill) {
+          target.style.setProperty('--daily-lift-height', height);
+          target.classList.add('is-drop-slot');
+        } else {
+          gap.style.height = height;
+          column.insertBefore(gap, target || null);
+        }
+      }
+      if (animate) {
+        neighbours.forEach((node, index) => {
+          const offset = positions[index] - node.getBoundingClientRect().top;
+          if (Math.abs(offset) > 0.5) node.animate(
+            [{ transform: 'translateY(' + offset + 'px)' }, { transform: 'none' }],
+            { id: 'daily-move', duration: 150, easing: 'ease-out' });
+        });
+      }
+    }
+
+    function update() {
+      if (!ghost) return;
+      ghost.style.transform = 'translate3d(' + (x - startX) + 'px,' + (y - startY) + 'px,0)';
+      show(destinationAt());
+    }
+    function scrollAtEdge() {
+      scrollFrame = 0;
+      if (!ghost) return;
+      const rect = surface.getBoundingClientRect();
+      const delta = y < rect.top + 32 ? -9 : y > rect.bottom - 32 ? 9 : 0;
+      const previous = surface.scrollTop;
+      surface.scrollTop += delta;
+      if (previous !== surface.scrollTop) {
+        update();
+        scrollFrame = requestAnimationFrame(scrollAtEdge);
+      }
+    }
+    function lift() {
+      if (pointer === null || !source.isConnected) return;
+      if (!capture.hasPointerCapture(pointer)) capture.setPointerCapture(pointer);
+      const origin = source.getBoundingClientRect();
+      ghost = source.cloneNode(true);
+      ghost.removeAttribute('data-task');
+      ghost.classList.add('drag-ghost', 'daily-lift');
+      ghost.inert = true;
+      ghost.setAttribute('aria-hidden', 'true');
+      Object.assign(ghost.style, { top: (startY - gripY) + 'px', left: (startX - gripX) + 'px',
+        width: origin.width + 'px', height: origin.height + 'px' });
+      document.body.append(ghost);
+      gap = document.createElement('div');
+      gap.className = 'daily-drag-gap';
+      gap.setAttribute('aria-hidden', 'true');
+      surface.classList.add('is-dragging');
+      // Seed the original slot before measuring where the pointer has travelled.
+      show({ tasks: true, index: day.tasks.indexOf(task) });
+      update();
+      if (!scrollFrame) scrollFrame = requestAnimationFrame(scrollAtEdge);
+    }
+
+    function cancel() {
+      if (pointer === null) return;
+      const id = pointer;
+      pointer = null;
+      clearTimeout(delay);
+      cancelAnimationFrame(scrollFrame);
+      scrollFrame = 0;
+      if (ghost) {
+        suppressClickUntil = performance.now() + 350;
+        ghost.remove();
+        gap.remove();
+        source.classList.remove('daily-lift-source');
+        clearSlot();
+        for (const node of [...taskRows(), ...planRows()]) cancelMovement(node);
+        surface.classList.remove('is-dragging');
+      }
+      ghost = gap = destination = null;
+      if (capture.hasPointerCapture(id)) capture.releasePointerCapture(id);
+      window.removeEventListener('pointermove', movePointer);
+      window.removeEventListener('pointerup', finishPointer);
+      window.removeEventListener('pointercancel', cancelPointer);
+      surface.removeEventListener('scroll', update);
+      window.removeEventListener('blur', cancel);
+      window.removeEventListener('keydown', escape, true);
+    }
+    function escape(event) {
+      if (event.key === 'Escape') { event.preventDefault(); cancel(); }
+    }
+    taskList.onpointerdown = event => {
+      if (!event.isPrimary || event.button !== 0 || pointer !== null) return;
+      source = event.target.closest('[data-task]');
+      if (!source) return;
+      task = day.tasks.find(item => item.id === source.dataset.task);
+      capture = event.target;
+      editing = capture.tagName === 'TEXTAREA' && capture === document.activeElement;
+      pointer = event.pointerId;
+      x = startX = event.clientX;
+      y = startY = event.clientY;
+      const bounds = source.getBoundingClientRect();
+      gripX = x - bounds.left;
+      gripY = y - bounds.top;
+      suppressClickUntil = 0;
+      window.addEventListener('pointermove', movePointer);
+      window.addEventListener('pointerup', finishPointer);
+      window.addEventListener('pointercancel', cancelPointer);
+      if (event.pointerType === 'touch') delay = setTimeout(lift, 320);
+      surface.addEventListener('scroll', update);
+      window.addEventListener('blur', cancel);
+      window.addEventListener('keydown', escape, true);
+    };
+    function movePointer(event) {
+      if (event.pointerId !== pointer) return;
+      x = event.clientX;
+      y = event.clientY;
+      if (!ghost) {
+        const distance = Math.hypot(x - startX, y - startY);
+        if (event.pointerType === 'touch') {
+          if (distance > 7) clearTimeout(delay);
+          return;
+        }
+        if (distance < 6 || (editing && contains(source.getBoundingClientRect(), x, y))) return;
+        lift();
+      }
+      update();
+      if (!scrollFrame) scrollFrame = requestAnimationFrame(scrollAtEdge);
+    }
+    function finishPointer(event) {
+      if (event.pointerId !== pointer) return;
+      x = event.clientX;
+      y = event.clientY;
+      const next = ghost && destinationAt();
+      cancel();
+      if (next?.tasks) moveTask(task, next.index);
+      else if (next) scheduleTask(task, next.index, next.fill);
+    }
+    function cancelPointer(event) {
+      if (event.pointerId === pointer) cancel();
+    }
+    taskList.onlostpointercapture = cancelPointer;
+    taskList.addEventListener('touchmove', event => { if (ghost) event.preventDefault(); }, { passive: false });
+    taskList.oncontextmenu = event => { if (ghost) event.preventDefault(); };
+    taskList.addEventListener('click', event => {
+      if (performance.now() < suppressClickUntil) { event.preventDefault(); event.stopPropagation(); }
+    }, true);
+    return cancel;
+  }
+
   function editor({ page, lang, uuid, stamp, save, serialize, mountNotes, historyChanged }) {
     let selected = null;
     let snapshot = null;
@@ -144,7 +367,7 @@ const DailyPlanner = (() => {
     const drafts = new Map();
     const histories = new Map();
     let activeHistory = null;
-    let restore = null, toggleTaskStyle = null;
+    let restore = null, toggleTaskStyle = null, cancelTaskDrag = null;
     const label = (zh, en) => lang() === 'zh' ? zh : en;
     function element(tag, classes, text) {
       const node = document.createElement(tag);
@@ -185,6 +408,7 @@ const DailyPlanner = (() => {
       const draft = session(owner, key);
       const signature = serialize([owner.id, key, today, draft.day, lang()]);
       if (!force && snapshot === signature && host.childElementCount) { updateDates?.(); return; }
+      cancelTaskDrag?.();
       const before = document.activeElement;
       const focus = host.contains(before) ? before.dataset.focus : null;
       const selection = focus && typeof before.selectionStart === 'number' ? [before.selectionStart, before.selectionEnd] : null;
@@ -364,38 +588,21 @@ const DailyPlanner = (() => {
         });
         if (scheduled) render(true);
       }
+      function moveTask(item, index) {
+        commit(day => {
+          const from = day.tasks.indexOf(item);
+          if (from >= 0 && from !== index) day.tasks.splice(index, 0, day.tasks.splice(from, 1)[0]);
+        });
+        render(true);
+      }
       function taskRow(item, index) {
         const row = element('div', 'daily-task' + (item.done ? ' finished' : ''));
         row.dataset.task = item.id;
         const mark = button('daily-mark', item.done ? '✓' : '', label('切换完成', 'Toggle completion'), () => {
-          if (suppressClick) return;
           commit(() => { item.done = !item.done; });
           render(true);
         });
         mark.setAttribute('aria-pressed', String(item.done));
-        let pointer = null, startX = 0, startY = 0, dragging = false, suppressClick = false;
-        let touchHold, capture, preview, drop, scrollFrame = 0, pointerX, pointerY;
-        const startDrag = () => { dragging = true; row.classList.add('moving'); };
-        row.onpointerdown = event => {
-          if (!event.isPrimary || event.button !== 0) return;
-          pointer = event.pointerId;
-          startX = event.clientX;
-          startY = event.clientY;
-          suppressClick = false;
-          capture = event.target;
-          capture.setPointerCapture(pointer);
-          if (event.pointerType === 'touch') touchHold = setTimeout(startDrag, 320);
-        };
-        row.addEventListener('touchmove', event => { if (dragging) event.preventDefault(); }, {passive: false});
-        row.oncontextmenu = event => { if (dragging) event.preventDefault(); };
-        function moveTo(index) {
-          commit(day => {
-            const rows = day.tasks;
-            const from = rows.findIndex(task => task.id === item.id);
-            if (from >= 0 && from !== index) rows.splice(index, 0, rows.splice(from, 1)[0]);
-          });
-          render(true);
-        }
         row.onkeydown = event => {
           if (event.target !== mark && !event.altKey) return;
           if (event.key === 'ArrowRight' && item.text.trim()) {
@@ -405,97 +612,11 @@ const DailyPlanner = (() => {
             scheduleTask(item, blank ? day.planned.length - 1 : day.planned.length, blank);
           } else if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
             event.preventDefault();
-            moveTo(Math.max(0, Math.min(day.tasks.length - 1, index + (event.key === 'ArrowUp' ? -1 : 1))));
+            moveTask(item, Math.max(0, Math.min(day.tasks.length - 1, index + (event.key === 'ArrowUp' ? -1 : 1))));
             if (item.isChecklist === false) focusField(item.id);
             else host.querySelector('[data-task="' + item.id + '"] .daily-mark')?.focus();
           }
         };
-        function clearPlanPreview() {
-          preview?.remove();
-          preview = null;
-          planColumn.querySelector('.is-drop-slot')?.classList.remove('is-drop-slot');
-          drop = null;
-        }
-        const contains = (rect, x, y) => x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom;
-        function planTarget(x, y) {
-          if (!item.text.trim() || !contains(planColumn.getBoundingClientRect(), x, y)) return null;
-          if (preview && contains(preview.getBoundingClientRect(), x, y)) return drop;
-          const rows = [...planColumn.querySelectorAll('.daily-interval')];
-          for (const [index, node] of rows.entries()) {
-            const rect = node.getBoundingClientRect();
-            const slot = day.planned[index];
-            if (y >= rect.top && y < rect.bottom && !slot.taskID && !slot.text) return { index, open: true };
-            if (y < rect.top + rect.height / 2) return { index, open: false };
-          }
-          return { index: rows.length, open: false };
-        }
-        function showPlanPreview(next) {
-          if (next?.index === drop?.index && next?.open === drop?.open) return;
-          clearPlanPreview();
-          if (!next) return;
-          drop = next;
-          const target = planColumn.querySelectorAll('.daily-interval')[drop.index];
-          if (drop.open) target.classList.add('is-drop-slot');
-          else {
-            preview = element('div', 'daily-plan-gap');
-            preview.setAttribute('aria-hidden', 'true');
-            planColumn.insertBefore(preview, target || null);
-          }
-        }
-        function scrollAtEdge() {
-          scrollFrame = 0;
-          if (!dragging || !row.isConnected) return;
-          const surface = document.getElementById('note-surface');
-          const rect = surface.getBoundingClientRect();
-          const delta = pointerY < rect.top + 32 ? -9 : pointerY > rect.bottom - 32 ? 9 : 0;
-          const previous = surface.scrollTop;
-          surface.scrollTop += delta;
-          if (previous !== surface.scrollTop) {
-            showPlanPreview(planTarget(pointerX, pointerY));
-            scrollFrame = requestAnimationFrame(scrollAtEdge);
-          }
-        }
-        row.onpointermove = event => {
-          if (event.pointerId !== pointer) return;
-          const travelled = Math.hypot(event.clientX - startX, event.clientY - startY);
-          if (!dragging && event.pointerType === 'touch') {
-            if (travelled > 7) clearTimeout(touchHold);
-            return;
-          }
-          if (!dragging && travelled < 6) return;
-          if (!dragging && capture.tagName === 'TEXTAREA' && contains(row.getBoundingClientRect(), event.clientX, event.clientY)) return;
-          if (!dragging) startDrag();
-          pointerX = event.clientX;
-          pointerY = event.clientY;
-          if (!scrollFrame) scrollFrame = requestAnimationFrame(scrollAtEdge);
-          showPlanPreview(planTarget(event.clientX, event.clientY));
-          if (drop) return;
-          const target = [...taskList.querySelectorAll('[data-task]')].find(node =>
-            contains(node.getBoundingClientRect(), event.clientX, event.clientY));
-          if (target && target !== row) {
-            const after = !!(row.compareDocumentPosition(target) & Node.DOCUMENT_POSITION_FOLLOWING);
-            if (after) target.after(row); else target.before(row);
-            capture.setPointerCapture(pointer);
-          }
-        };
-        const end = (event, cancel) => {
-          if (event.pointerId !== pointer) return;
-          clearTimeout(touchHold);
-          cancelAnimationFrame(scrollFrame);
-          pointer = null;
-          if (!dragging) return;
-          dragging = false;
-          suppressClick = true;
-          row.classList.remove('moving');
-          const destination = cancel ? null : planTarget(event.clientX, event.clientY);
-          clearPlanPreview();
-          if (destination) scheduleTask(item, destination.index, destination.open);
-          else if (!cancel && contains(taskList.getBoundingClientRect(), event.clientX, event.clientY)) {
-            moveTo([...taskList.querySelectorAll('[data-task]')].indexOf(row));
-          } else render(true);
-        };
-        row.onpointerup = event => end(event, false);
-        row.onpointercancel = event => end(event, true);
         if (item.isChecklist !== false) row.append(mark);
         row.append(rowInput('tasks', item, row, label('待办事项', 'Task')));
         return row;
@@ -588,6 +709,7 @@ const DailyPlanner = (() => {
         columns.append(block);
       }
       host.append(columns);
+      cancelTaskDrag = attachTaskDrag(taskList, planColumn, day, moveTask, scheduleTask);
       const notes = section(label('随写', 'Notes'));
       const noteList = element('div', 'daily-notes note-list');
       notes.append(noteList);
@@ -636,7 +758,7 @@ const DailyPlanner = (() => {
       const key = selected?.pageID === owner.id ? selected.key : dateKey();
       return serialize(dayFor(owner, key)) !== serialize(dayFor(next, key));
     }, tick() { const now = dateKey(); if (now === lastToday) return false; lastToday = now; return true; },
-      reset() { selected = null; snapshot = null; activeHistory = null; restore = null; } };
+      reset() { cancelTaskDrag?.(); selected = null; snapshot = null; activeHistory = null; restore = null; } };
   }
 
   return { editor, dateKey, formatDate, mergeRecords, dayFor, meaningful, plainText, usableNoteLines, notesText };
