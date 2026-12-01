@@ -39,7 +39,7 @@ async function runMobileFixture(page, exercise, { pointerInput = false } = {}) {
   const server = createServer(async (request, response) => {
     const pathname = request.url.split('?')[0];
     if (pointerInput && pathname === '/pointer' && request.method === 'POST') {
-      const supported = ['Input.dispatchMouseEvent', 'Input.dispatchTouchEvent', 'Emulation.setTouchEmulationEnabled'];
+      const supported = ['Input.dispatchMouseEvent', 'Input.dispatchTouchEvent', 'Input.insertText', 'Input.dispatchKeyEvent', 'Emulation.setTouchEmulationEnabled'];
       try {
         let body = '';
         for await (const chunk of request) body += chunk;

@@ -85,7 +85,7 @@ test('Daily lifts the full row at the grip and opens a live, matching slot for r
     await touch('touchEnd');
     await layout();
     check(close(rect(slots()[1]).height, reservedSlot), 'Filling a timed slot caused a second layout jump');
-    check(slots().length === 2 && slots()[1].querySelector('textarea').value.includes('Multiple') &&
+    check(slots().length === 2 && slots()[1].querySelector('.daily-plan-text').textContent.includes('Multiple') &&
       slots()[1].querySelector('input').value === '09:30', 'Filling the slot lost task text or time');
 
     await begin();

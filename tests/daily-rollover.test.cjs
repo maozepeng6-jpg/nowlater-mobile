@@ -19,30 +19,30 @@ async function exerciseRollover() {
     field.value = value;
     field.dispatchEvent(new win.Event('input', { bubbles: true }));
   };
-  const plan = () => doc.querySelector('.daily-columns section textarea');
+  const actual = () => doc.querySelector('[data-group="actual"] textarea');
 
   travelTo('2026-12-04T23:59:59.600');
   win.dispatchEvent(new win.Event('pageshow'));
   check(date() === '2026-12-04', 'returning from sleep refreshes to Friday');
-  edit(plan(), 'Friday 23:59');
+  edit(actual(), 'Friday 23:59');
   for (let i = 0; date() === '2026-12-04' && i < 40; i++) await new Promise(resolve => setTimeout(resolve, 30));
-  check(date() === '2026-12-05' && !plan().value, 'foreground timer refreshes at local midnight');
+  check(date() === '2026-12-05' && !actual().value, 'foreground timer refreshes at local midnight');
   check(Object.keys(records()).join() === '2026-12-04', 'crossing midnight creates no weekend entry');
 
-  const suspendedField = plan();
+  const suspendedField = actual();
   travelTo('2026-12-07T09:15:00');
   doc.dispatchEvent(new win.Event('visibilitychange'));
-  check(date() === '2026-12-07' && plan().value === '', 'Monday opens without Friday plan');
+  check(date() === '2026-12-07' && actual().value === '', 'Monday opens without Friday activity');
   check(Object.keys(records()).join() === '2026-12-04', 'returning on Monday only carries an in-memory draft');
   edit(suspendedField, 'queued stale Saturday update');
   check(!records()['2026-12-05'], 'a queued event from a stale editor cannot create a weekend entry');
-  edit(plan(), 'Monday plan');
-  check(records()['2026-12-07'].day.planned[0].text === 'Monday plan', 'first actual Monday input saves on Monday');
+  edit(actual(), 'Monday activity');
+  check(records()['2026-12-07'].day.actual[0].text === 'Monday activity', 'first actual Monday input saves on Monday');
   const picker = doc.querySelector('.daily-history select');
   picker.value = '2026-12-04';
   picker.dispatchEvent(new win.Event('change'));
-  edit(plan(), 'Friday correction');
-  check(records()['2026-12-04'].day.planned[0].text === 'Friday correction', 'intentionally selected history stays editable');
+  edit(actual(), 'Friday correction');
+  check(records()['2026-12-04'].day.actual[0].text === 'Friday correction', 'intentionally selected history stays editable');
   check(Object.keys(records()).sort().join() === '2026-12-04,2026-12-07', 'idle days remain absent');
 }
 

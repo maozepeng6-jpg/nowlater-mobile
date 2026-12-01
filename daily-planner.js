@@ -183,19 +183,21 @@ const DailyPlanner = (() => {
       probe.inert = true;
       probe.setAttribute('aria-hidden', 'true');
       probe.removeAttribute('data-interval');
-      if (!slot) probe.querySelectorAll('.daily-time-value').forEach(field => { field.hidden = true; });
+      probe.querySelector('.daily-plan-delete').hidden = true;
+      if (!slot) probe.querySelectorAll('.daily-time').forEach(endpoint => {
+        endpoint.dataset.hasValue = 'false';
+        endpoint.querySelector('input').hidden = true;
+      });
       probe.querySelector('.daily-linked-mark')?.remove();
-      const input = probe.querySelector('textarea');
+      const text = probe.querySelector('.daily-plan-text');
       if (task.isChecklist !== false) {
         const mark = document.createElement('button');
         mark.className = 'daily-linked-mark';
         mark.textContent = task.done ? '✓' : '';
-        input.before(mark);
+        text.before(mark);
       }
-      input.value = task.text;
-      input.style.height = 'auto';
+      text.textContent = task.text;
       planColumn.append(probe);
-      input.style.height = input.scrollHeight + 'px';
       const height = probe.offsetHeight;
       probe.remove();
       return height;
@@ -367,7 +369,7 @@ const DailyPlanner = (() => {
     const drafts = new Map();
     const histories = new Map();
     let activeHistory = null;
-    let restore = null, toggleTaskStyle = null, cancelTaskDrag = null;
+    let restore = null, toggleTaskStyle = null, cancelTaskDrag = null, clearPlanSelection = null;
     const label = (zh, en) => lang() === 'zh' ? zh : en;
     function element(tag, classes, text) {
       const node = document.createElement(tag);
@@ -409,6 +411,7 @@ const DailyPlanner = (() => {
       const signature = serialize([owner.id, key, today, draft.day, lang()]);
       if (!force && snapshot === signature && host.childElementCount) { updateDates?.(); return; }
       cancelTaskDrag?.();
+      clearPlanSelection?.();
       const before = document.activeElement;
       const focus = host.contains(before) ? before.dataset.focus : null;
       const selection = focus && typeof before.selectionStart === 'number' ? [before.selectionStart, before.selectionEnd] : null;
@@ -632,14 +635,98 @@ const DailyPlanner = (() => {
       day.tasks.forEach((item, index) => taskList.append(taskRow(item, index)));
       host.append(taskList);
       const columns = element('div', 'daily-columns');
+      function focusPlanColumn() {
+        host.querySelector('[data-group="planned"]')?.focus({ preventScroll: true });
+      }
+      function wirePlanSelection(row, item, header) {
+        row.tabIndex = 0;
+        row.setAttribute('role', 'group');
+        row.setAttribute('aria-keyshortcuts', 'Backspace Delete');
+        row.setAttribute('aria-label', label('计划条目', 'Planned item') + (item.text ? ' · ' + item.text : ''));
+        const remove = button('daily-plan-delete', label('删除', 'Delete'), label('删除这条计划', 'Delete this planned item'), () => {
+          if (!row.classList.contains('is-selected')) return;
+          const index = day.planned.indexOf(item);
+          if (index < 0 || !commit(() => { day.planned.splice(index, 1); })) return;
+          render(true);
+          focusPlanColumn();
+        });
+        remove.hidden = true;
+        header.append(remove);
+
+        function outside(event) {
+          if (!row.contains(event.target) || event.target.closest('.daily-times, .daily-linked-mark')) clear();
+        }
+        function clear() {
+          row.classList.remove('is-selected');
+          remove.hidden = true;
+          document.removeEventListener('pointerdown', outside, true);
+          document.removeEventListener('focusin', outside, true);
+          document.removeEventListener('click', outside, true);
+          clearPlanSelection = null;
+        }
+        function select() {
+          if (row.classList.contains('is-selected') ||
+              (!item.text && !item.taskID && item.startMinute == null && item.endMinute == null)) return;
+          clearPlanSelection?.();
+          clearPlanSelection = clear;
+          row.classList.add('is-selected');
+          remove.hidden = false;
+          document.addEventListener('pointerdown', outside, true);
+          document.addEventListener('focusin', outside, true);
+          document.addEventListener('click', outside, true);
+        }
+        row.onfocus = select;
+        row.onbeforeinput = event => {
+          if (event.target !== row) return;
+          // IME insertion can otherwise reactivate the last textarea and edit its selection.
+          event.preventDefault();
+          if (event.inputType === 'deleteContentBackward' || event.inputType === 'deleteContentForward') remove.click();
+        };
+        row.onclick = event => {
+          if (event.target.closest('button, input, .daily-times')) return;
+          select();
+          row.focus({ preventScroll: true });
+        };
+        row.onkeydown = event => {
+          if (event.target !== row) return;
+          if ((event.key === 'Backspace' || event.key === 'Delete') && row.classList.contains('is-selected')) {
+            event.preventDefault();
+            if (!event.repeat) remove.click();
+          } else if (event.key === 'Enter' || event.key === ' ') {
+            event.preventDefault();
+            select();
+          } else if (event.key === 'Escape') {
+            clearPlanSelection?.();
+            focusPlanColumn();
+          }
+        };
+      }
       for (const group of ['planned', 'actual']) {
         const block = section(group === 'planned' ? label('计划', 'Planned') : label('实际', 'Actual'));
-        if (group === 'planned') planColumn = block;
+        block.dataset.group = group;
+        if (group === 'planned') {
+          planColumn = block;
+          block.tabIndex = -1;
+          block.onkeydown = event => {
+            if (event.key.toLowerCase() !== 'z' || !(event.metaKey || event.ctrlKey) || event.altKey ||
+                event.target.closest('input, textarea')) return;
+            event.preventDefault();
+            restore(event.shiftKey ? 'redo' : 'undo');
+            focusPlanColumn();
+          };
+        }
         for (const item of day[group]) {
           const row = element('div', 'daily-interval');
           row.dataset.interval = item.id;
+          const header = element('div', 'daily-interval-header');
           const times = element('div', 'daily-times');
+          header.append(times);
           for (const prop of ['startMinute', 'endMinute']) {
+            if (prop === 'endMinute') {
+              const dash = element('span', 'daily-time-dash', '–');
+              dash.setAttribute('aria-hidden', 'true');
+              times.append(dash);
+            }
             const title = prop === 'startMinute' ? label('开始时间', 'Start time') : label('结束时间', 'End time');
             const endpoint = element('div', 'daily-time');
             endpoint.dataset.endpoint = prop;
@@ -654,6 +741,7 @@ const DailyPlanner = (() => {
             field.setAttribute('aria-label', title);
             function display() {
               field.hidden = item[prop] == null;
+              endpoint.dataset.hasValue = String(!field.hidden);
               field.value = field.hidden ? '' : clock(item[prop]);
             }
             function setMinute(value) {
@@ -680,6 +768,7 @@ const DailyPlanner = (() => {
             for (const step of [1, -1]) {
               const action = step === 1 ? label('增加一分钟', 'Increase one minute') : label('减少一分钟', 'Decrease one minute');
               const arrow = button('daily-time-step', '', title + ' · ' + action, () => {
+                arrow.focus({ preventScroll: true });
                 const now = new Date();
                 const start = item[prop] ?? (prop === 'endMinute' ? item.startMinute : null) ?? now.getHours() * 60 + now.getMinutes();
                 setMinute((start + step + 1440) % 1440);
@@ -702,8 +791,11 @@ const DailyPlanner = (() => {
             check.setAttribute('aria-pressed', String(source.done));
             content.append(check);
           }
-          content.append(rowInput(group, item, row, group === 'planned' ? label('计划内容', 'Plan') : label('实际内容', 'Actual activity')));
-          row.append(times, content);
+          if (group === 'planned') {
+            content.append(element('div', 'daily-plan-text', item.text));
+            wirePlanSelection(row, item, header);
+          } else content.append(rowInput(group, item, row, label('实际内容', 'Actual activity')));
+          row.append(header, content);
           block.append(row);
         }
         columns.append(block);
@@ -758,7 +850,7 @@ const DailyPlanner = (() => {
       const key = selected?.pageID === owner.id ? selected.key : dateKey();
       return serialize(dayFor(owner, key)) !== serialize(dayFor(next, key));
     }, tick() { const now = dateKey(); if (now === lastToday) return false; lastToday = now; return true; },
-      reset() { cancelTaskDrag?.(); selected = null; snapshot = null; activeHistory = null; restore = null; } };
+      reset() { cancelTaskDrag?.(); clearPlanSelection?.(); selected = null; snapshot = null; activeHistory = null; restore = null; } };
   }
 
   return { editor, dateKey, formatDate, mergeRecords, dayFor, meaningful, plainText, usableNoteLines, notesText };

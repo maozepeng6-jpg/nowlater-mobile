@@ -45,7 +45,7 @@ test('Daily toolbar actions follow the last editor through pointer and keyboard 
           check(JSON.stringify(day()) === before, 'A time step followed by formatting changed unrelated text');
         }
       }
-      for (const control of [column.querySelector('textarea'), column.querySelector('input.daily-time-value')]) {
+      for (const control of [column.querySelector('textarea') || column.querySelector('.daily-interval'), column.querySelector('input.daily-time-value')]) {
         control.focus();
         const before = JSON.stringify(day());
         tool('checklist').focus();
