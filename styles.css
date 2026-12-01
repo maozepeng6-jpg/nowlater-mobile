@@ -829,8 +829,8 @@ textarea.line-input.with-rules {
 .daily-task.is-unmarked .daily-mark, .daily-interval.is-unmarked .daily-times { display: none; }
 .daily-task.daily-lift-source { position: absolute; width: 100%; opacity: 0; pointer-events: none; }
 .daily-task.daily-lift {
-  right: auto; max-height: none; padding: 5px 0; border: 0; border-radius: 8px;
-  background: #29292b; opacity: 1; box-shadow: 0 6px 18px rgba(0,0,0,.4);
+  right: auto; max-height: none; padding: 5px 0; border: 0; border-radius: 6px;
+  background: #404040; opacity: 1; box-shadow: 0 5px 14px rgba(0,0,0,.34);
   will-change: transform; user-select: none;
 }
 .daily-drag-gap { pointer-events: none; }

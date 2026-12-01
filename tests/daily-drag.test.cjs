@@ -45,6 +45,7 @@ test('Daily lifts the full row at the grip and opens a live, matching slot for r
     await mouse('mousePressed', source.left + gripX, source.top + gripY);
     await mouse('mouseMoved', targetX, targetY);
     const lift = rect(ghost());
+    check(win.getComputedStyle(ghost()).backgroundColor === 'rgb(64, 64, 64)', 'The floating card should match the Mac neutral grey');
     check(close(targetX - lift.left, gripX) && close(targetY - lift.top, gripY), 'Row jumped away from the grab point');
     check(close(lift.height, source.height) && close(lift.width, source.width), 'Lift clipped the multiline row');
     check(ghost().querySelector('.daily-mark') && ghost().querySelector('textarea').value.includes('Multiple'), 'Lost row content');
