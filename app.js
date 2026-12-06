@@ -637,11 +637,8 @@
       if (!candidate) continue;
       if (mergedDeleted[id] != null && mergedDeleted[id] > (candidate.updatedAt || 0)) continue;
       const page = normalizePage(JSON.parse(JSON.stringify(candidate)));
-      const knownKinds = ['dailyPlanner', 'note', 'nowLater'];
-      const other = candidate === lp ? rp : lp;
-      if (!knownKinds.includes(page.pageKind) && knownKinds.includes(other?.pageKind)) page.pageKind = other.pageKind;
-      const records = DailyPlanner.mergeRecords(lp?.dailyRecords, rp?.dailyRecords);
-      if (Object.keys(records).length) page.dailyRecords = records;
+      delete page.dailyRecords;
+      if (page.pageKind === 'dailyPlanner') delete page.pageKind;
       mergedPages.push(page);
     }
 
@@ -691,12 +688,6 @@
     suppressClickUntil: 0
   };
 
-  let journalNotes = null;
-  const planner = DailyPlanner.editor({
-    page: currentPage, lang: () => lang, uuid, stamp: stampAfter,
-    save: () => markChanged(false), mountNotes: mountJournalNotes, historyChanged: updateUndoButtons, serialize: canonicalStringify
-  });
-
   function loadConfig() {
     try {
       const raw = localStorage.getItem(LS_CONFIG);
@@ -744,40 +735,16 @@
     return state.payload.pages.find((p) => p.id === state.payload.currentPageID) || state.payload.pages[0];
   }
 
-  function mountJournalNotes(element, dateID, day, save) {
-    const pageID = currentPage().id;
-    const stored = DailyPlanner.usableNoteLines(day);
-    const previous = journalNotes;
-    const preserve = previous?.pageID === pageID && previous.dateID === dateID && !stored &&
-      DailyPlanner.notesText(previous.page.lines) === day.notes;
-    const lines = stored ? JSON.parse(JSON.stringify(day.noteLines))
-      : [makeLine({ id: preserve ? previous.page.lines[0].id : undefined, text: day.notes })];
-    journalNotes = { pageID, dateID, element, page: { id: pageID, lines, showsLaterDivider: false }, save };
-    renderNoteList(element, journalNotes.page);
-    element.onclick = event => {
-      if (event.target !== element) return;
-      const last = journalNotes.page.lines.at(-1);
-      if (!last || last.table) { addLineInSection('now'); return; }
-      state.editingCell = null;
-      state.editingLineID = last.id;
-      renderAll();
-      focusLine(last.id, last.text.length);
-    };
-  }
-
   function editorPage() {
-    const current = currentPage();
-    return current.pageKind === 'dailyPlanner' ? journalNotes.page : current;
+    return currentPage();
   }
 
   function commitEditor() {
-    if (currentPage().pageKind === 'dailyPlanner') {
-      if (journalNotes?.pageID === currentPage().id) journalNotes.save(journalNotes.page.lines);
-    } else markChanged(true);
+    markChanged(true);
   }
 
   function checkpointEditor() {
-    if (currentPage().pageKind !== 'dailyPlanner') checkpoint();
+    checkpoint();
   }
 
   function pageDisplayTitle(page) {
@@ -933,10 +900,6 @@
       if (remotePayload) {
         pruneExpiredDone(remotePayload.pages);
         const { merged, localChanged, remoteNeedsPush } = mergePayloads(state.payload, remotePayload);
-        if (localChanged && planner.editingChanged(merged.pages.find(p => p.id === merged.currentPageID))) {
-          state.waitForEditor = true;
-          return;
-        }
         if (localChanged) {
           state.payload = merged;
           persistLocal();
@@ -990,36 +953,29 @@
   // --- Mutations ---
 
   const fixedIDs = {
-    nowLater: '00000000-0000-4000-8000-000000000001',
-    dailyPlanner: '00000000-0000-4000-8000-000000000002'
+    nowLater: '00000000-0000-4000-8000-000000000001'
   };
 
   function fixedPage(kind) {
-    const candidates = state.payload.pages.filter(page => kind === 'dailyPlanner'
-      ? page.pageKind === kind : page.pageKind !== 'dailyPlanner' && page.showsLaterDivider);
+    const candidates = state.payload.pages.filter(page => page.showsLaterDivider);
     const reserved = candidates.find(page => page.id.toUpperCase() === fixedIDs[kind]);
     if (reserved) return reserved;
-    const titles = kind === 'nowLater' ? ['now / later'] : ['每日记录', 'daily planner'];
-    const named = page => Number(titles.includes((page.title || '').toLowerCase()));
+    const named = page => Number((page.title || '').toLowerCase() === 'now / later');
     return candidates.sort((a, b) => named(b) - named(a) ||
       (a.createdAt ?? 0) - (b.createdAt ?? 0) || a.id.toUpperCase().localeCompare(b.id.toUpperCase()))[0];
   }
 
   function ensureVisiblePage() {
-    const specials = ['nowLater', 'dailyPlanner'].map(kind => ({ kind, page: fixedPage(kind) }));
-    const active = specials.find(({page}) => page?.id === state.payload.currentPageID);
-    if (!active || fixedTabVisible(active.kind)) return;
-    const other = state.payload.pages.find(page => !specials.some(entry => entry.page?.id === page.id))
-      || specials.find(entry => entry.page && fixedTabVisible(entry.kind))?.page;
+    const nowPage = fixedPage('nowLater');
+    if (!nowPage || nowPage.id !== state.payload.currentPageID || fixedTabVisible('nowLater')) return;
+    const other = state.payload.pages.find(page => page.id !== nowPage.id);
     if (other) {
       state.payload.currentPageID = other.id;
-      planner.reset();
       state.editingLineID = null;
       state.editingCell = null;
       persistLocal();
     } else {
-      const available = specials.find(entry => fixedTabVisible(entry.kind));
-      addPage(available?.kind ?? 'note');
+      addPage('note');
     }
   }
 
@@ -1038,14 +994,10 @@
     // Older clients may have explicitly converted a special page to an ordinary note.
     const occupied = id && state.payload.pages.some(page => page.id.toUpperCase() === id);
     const page = makePage({ id: occupied ? undefined : id, untitledNumber: n });
-    if (kind === 'dailyPlanner') {
-      page.title = lang === 'zh' ? '每日记录' : 'Daily Planner';
-      page.pageKind = kind;
-    } else if (kind === 'nowLater') {
+    if (kind === 'nowLater') {
       page.title = fixedTabTitle(kind);
       page.showsLaterDivider = true;
     }
-    planner.reset();
     state.payload.pages.push(page);
     delete state.payload.deletedPages?.[page.id];
     state.payload.currentPageID = page.id;
@@ -1059,7 +1011,6 @@
 
   function selectPage(id) {
     if (state.payload.currentPageID === id) return;
-    planner.reset();
     state.payload.currentPageID = id;
     state.editingLineID = null;
     state.editingCell = null;
@@ -1802,7 +1753,7 @@
   // --- Rendering ---
 
   function fixedTabTitle(kind) {
-    return kind === 'nowLater' ? 'Now / Later' : 'Daily';
+    return 'Now / Later';
   }
 
   function fixedTabVisible(kind) {
@@ -1810,18 +1761,19 @@
   }
 
   function refreshTopBar() {
-    const key = DailyPlanner.dateKey();
+    const now = new Date();
+    const key = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
     const time = document.getElementById('today-date');
     time.dateTime = key;
     time.textContent = new Intl.DateTimeFormat(lang === 'zh' ? 'zh-CN' : 'en-US', {
       month: 'numeric', day: 'numeric', weekday: window.innerWidth < 365 ? 'short' : 'long'
-    }).format(new Date(key + 'T12:00:00'));
+    }).format(now);
     time.title = time.textContent;
-    for (const [kind, id] of [['nowLater', 'btn-new-now'], ['dailyPlanner', 'btn-new-daily']]) {
-      const button = document.getElementById(id);
-      const active = fixedPage(kind)?.id === state.payload.currentPageID;
-      button.textContent = fixedTabTitle(kind);
-      button.className = 'page-tab' + (active ? ' active' : '') + (fixedTabVisible(kind) ? '' : ' hidden');
+    const button = document.getElementById('btn-new-now');
+    if (button) {
+      const active = fixedPage('nowLater')?.id === state.payload.currentPageID;
+      button.textContent = fixedTabTitle('nowLater');
+      button.className = 'page-tab' + (active ? ' active' : '') + (fixedTabVisible('nowLater') ? '' : ' hidden');
       button.setAttribute('role', 'tab');
       button.setAttribute('aria-selected', String(active));
     }
@@ -1831,20 +1783,7 @@
     ensureVisiblePage();
     refreshTopBar();
     renderTabs();
-    const daily = currentPage().pageKind === 'dailyPlanner';
-    for (const id of ['note-list', 'draft-area']) {
-      document.getElementById(id).classList.toggle('hidden', daily);
-    }
-    document.getElementById('daily-editor').classList.toggle('hidden', !daily);
-    if (daily) {
-      const previous = journalNotes;
-      planner.render();
-      // A toolbar action may change the active editor even if the journal form has not changed.
-      if (previous === journalNotes) renderNoteList(journalNotes.element, journalNotes.page);
-    } else {
-      journalNotes = null;
-      renderNoteList();
-    }
+    renderNoteList();
     renderTableBar();
     updateUndoButtons();
     updateToolbarActive();
@@ -1853,9 +1792,8 @@
   function updateUndoButtons() {
     const u = document.getElementById('btn-undo');
     const r = document.getElementById('btn-redo');
-    const daily = currentPage().pageKind === 'dailyPlanner';
-    if (u) u.disabled = daily ? !planner.canUndo() : state.undoStack.length === 0;
-    if (r) r.disabled = daily ? !planner.canRedo() : state.redoStack.length === 0;
+    if (u) u.disabled = state.undoStack.length === 0;
+    if (r) r.disabled = state.redoStack.length === 0;
   }
 
   function updateToolbarActive() {
@@ -1867,7 +1805,7 @@
   function renderTabs() {
     const scroll = document.getElementById('tabs-scroll');
     scroll.innerHTML = '';
-    const pinned = new Set(['nowLater', 'dailyPlanner'].map(kind => fixedPage(kind)?.id));
+    const pinned = new Set([fixedPage('nowLater')?.id].filter(Boolean));
     for (const page of state.payload.pages) {
       if (pinned.has(page.id)) continue;
       const btn = document.createElement('button');
@@ -2057,8 +1995,7 @@
       ta.rows = 1;
       let projection = noteProjection(line.text || '', !isList);
       ta.value = projection.value;
-      if (currentPage().pageKind === 'dailyPlanner') ta.setAttribute('aria-label', lang === 'zh' ? '随写备注' : 'Notes');
-      else if (page.lines.length === 1) ta.placeholder = t('startTyping');
+      if (page.lines.length === 1) ta.placeholder = t('startTyping');
       ta.dataset.lineId = line.id;
 
       // The overlay follows the native textarea's line wrapping while it
@@ -2163,8 +2100,7 @@
       }
       function restoreRule() {
         if (!ta.dataset.ruleUndo) return false;
-        if (currentPage().pageKind === 'dailyPlanner') planner.history('undo');
-        else undo();
+        undo();
         return true;
       }
       ta.addEventListener('beforeinput', event => {
@@ -2202,7 +2138,7 @@
     } else {
       const display = document.createElement('div');
       const isEmpty = !(line.text || '');
-      const hint = !collapsible && currentPage().pageKind !== 'dailyPlanner' && isEmpty && page.lines.length === 1;
+      const hint = !collapsible && isEmpty && page.lines.length === 1;
       display.className = 'line-display' + (hint ? ' placeholder' : '');
       if (hint) {
         display.textContent = t('startTyping');
@@ -2436,7 +2372,7 @@
       <p class="modal-desc">${statusText}</p>
       <div class="sheet-list">
         ${state.config ? `<button class="sheet-item" id="s-sync"><span>${t('syncNow')}</span><span>↻</span></button>` : ''}
-        ${['nowLater', 'dailyPlanner'].map(kind => `<button class="sheet-item" data-show-tab="${kind}" role="switch" aria-checked="${fixedTabVisible(kind)}"><span>${fixedTabTitle(kind)}</span><span aria-hidden="true">${fixedTabVisible(kind) ? '✓' : '○'}</span></button>`).join('')}
+        ${['nowLater'].map(kind => `<button class="sheet-item" data-show-tab="${kind}" role="switch" aria-checked="${fixedTabVisible(kind)}"><span>${fixedTabTitle(kind)}</span><span aria-hidden="true">${fixedTabVisible(kind) ? '✓' : '○'}</span></button>`).join('')}
         <button class="sheet-item" id="s-lang"><span>${t('language')}</span><span>${lang === 'zh' ? '简体中文' : 'English'}</span></button>
         <button class="sheet-item" id="s-pair"><span>${t('rePair')}</span><span>›</span></button>
         ${state.config ? `<button class="sheet-item danger" id="s-disconnect"><span>${t('disconnect')}</span></button>` : ''}
@@ -2482,7 +2418,7 @@
       <label class="field-label">${t('rename')}</label>
       <input id="page-title-input" class="field-input" type="text" />
       <div class="sheet-list">
-        ${page.pageKind === 'dailyPlanner' || page.showsLaterDivider ? `<button class="sheet-item" id="p-plain">${lang === 'zh' ? '取消页面类型' : 'Convert to plain note'}</button>` : ''}
+        ${page.showsLaterDivider ? `<button class="sheet-item" id="p-plain">${lang === 'zh' ? '取消页面类型' : 'Convert to plain note'}</button>` : ''}
         ${idx > 0 ? `<button class="sheet-item" id="p-left"><span>${t('moveLeft')}</span><span>←</span></button>` : ''}
         ${idx < state.payload.pages.length - 1 ? `<button class="sheet-item" id="p-right"><span>${t('moveRight')}</span><span>→</span></button>` : ''}
         <button class="sheet-item danger" id="p-del"><span>${t('deletePage')}</span></button>
@@ -2500,20 +2436,7 @@
       closeModal();
       const active = currentPage();
       if (active.id !== page.id) return;
-      if (active.pageKind !== 'dailyPlanner') { toggleGroupsAction(); return; }
-      checkpoint();
-      const day = DailyPlanner.meaningful(DailyPlanner.dayFor(active, DailyPlanner.dateKey()));
-      if (day.tasks.length || day.planned.length || day.actual.length || day.notes) {
-        const summary = makeLine({ text: DailyPlanner.plainText(day, lang) });
-        if (active.lines.length === 1 && !active.lines[0].text && !active.lines[0].table && active.lines[0].style === 'plain') {
-          active.lines = [summary];
-        } else active.lines.unshift(summary);
-      }
-      active.pageKind = 'note';
-      active.showsLaterDivider = false;
-      planner.reset();
-      markChanged();
-      renderAll();
+      toggleGroupsAction();
     };
     if (idx > 0) document.getElementById('p-left').onclick = () => { movePageBy(page.id, -1); closeModal(); };
     if (idx < state.payload.pages.length - 1) document.getElementById('p-right').onclick = () => { movePageBy(page.id, 1); closeModal(); };
@@ -2536,11 +2459,7 @@
       listWidth = entry.contentRect.width;
       entry.target.querySelectorAll('textarea.line-input').forEach(autoSizeTextarea);
     }).observe(document.getElementById('note-surface'));
-    document.getElementById('daily-editor').addEventListener('focusout', () => {
-      if (state.waitForEditor) { state.waitForEditor = false; schedulePush(); }
-    });
     document.getElementById('btn-add-page').onclick = () => addPage();
-    document.getElementById('btn-new-daily').onclick = () => openFixedPage('dailyPlanner');
     document.getElementById('btn-new-now').onclick = () => openFixedPage('nowLater');
     document.getElementById('btn-settings').onclick = openSettingsModal;
 
@@ -2573,24 +2492,6 @@
     };
 
     const toolbar = document.getElementById('toolbar');
-    const dailyEditor = document.getElementById('daily-editor');
-    let dailyField = null;
-    let focusAtInteraction = null;
-    function editableDailyField(target) {
-      return dailyEditor.contains(target)
-        ? target.closest('.daily-task textarea, .daily-notes textarea')
-        : null;
-    }
-    function trackDailyField(event) {
-      if (toolbar.contains(event.target)) return;
-      // Safari can leave focus on the previous textarea when a plan button is tapped.
-      focusAtInteraction = document.activeElement;
-      dailyField = editableDailyField(event.target);
-    }
-    document.addEventListener('focusin', trackDailyField, true);
-    document.addEventListener('pointerdown', trackDailyField, true);
-    document.addEventListener('click', trackDailyField, true);
-    document.addEventListener('input', trackDailyField, true);
     toolbar.addEventListener('mousedown', (e) => {
       if (e.target.closest('button')) e.preventDefault();
     });
@@ -2598,20 +2499,6 @@
       const btn = e.target.closest('button[data-action]');
       if (!btn || btn.disabled) return;
       const action = btn.dataset.action;
-      if (currentPage().pageKind === 'dailyPlanner') {
-        if (action === 'undo' || action === 'redo') { planner.history(action); return; }
-        // A background or embedded document can change activeElement without dispatching focusin.
-        const focus = document.activeElement;
-        const movedFocus = focus !== focusAtInteraction && focus !== document.body && !toolbar.contains(focus);
-        const field = movedFocus ? editableDailyField(focus) : dailyField;
-        if (!dailyEditor.contains(field)) return;
-        const task = field.closest('.daily-task');
-        if (task) {
-          if (action === 'checklist') planner.toggleTaskStyle(task.dataset.task);
-          return;
-        }
-        if (!journalNotes || journalNotes.pageID !== currentPage().id) return;
-      }
       switch (action) {
         case 'heading': toggleHeadingAction(); break;
         case 'bold': toggleFormatAction('bold'); break;
@@ -2650,7 +2537,7 @@
 
     let midnightTimer;
     function refreshDay() {
-      if (planner.tick()) renderAll();
+      refreshTopBar();
       const now = new Date();
       const midnight = new Date(now);
       midnight.setHours(24, 0, 0, 0);
@@ -2672,7 +2559,6 @@
     });
     window.addEventListener('online', () => syncWithCloud(state.dirty));
     setInterval(() => {
-      if (document.visibilityState === 'visible' && planner.tick()) renderAll();
       if (document.visibilityState === 'visible' && !state.editingLineID && !state.editingCell && !drag.active) {
         syncWithCloud(false);
       }

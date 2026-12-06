@@ -83,22 +83,6 @@ async function exerciseRules() {
   editor().setSelectionRange(5, 5);
   doc.execCommand('insertText', false, 'X');
   check(markers(8).length === 0 && text(8) === '-----X\n继续', 'adding inline text restores literal dashes');
-  doc.querySelector('#btn-new-daily').click();
-  await tick();
-  doc.querySelector('.daily-notes .line-display').click();
-  await tick();
-  doc.execCommand('insertText', false, '早上\n-----\n下午');
-  let journal = () => doc.querySelector('.daily-notes textarea');
-  check(doc.querySelector('.daily-notes .note-rule'), 'daily notes display divider while editing');
-  journal().setSelectionRange(9, 9);
-  const back = new win.InputEvent('beforeinput', {inputType:'deleteContentBackward', bubbles:true,cancelable:true});
-  journal().dispatchEvent(back);
-  await tick();
-  check(back.defaultPrevented && journal().value === '早上\n下午', 'daily note divider deletes in one keystroke');
-  journal().dispatchEvent(new win.KeyboardEvent('keydown', {key:'z',metaKey:true,bubbles:true,cancelable:true}));
-  await tick();
-  check(doc.querySelector('.daily-notes .note-rule'), 'undo restores divider in the daily notes');
-
 }
 
 test('plain note dividers render at five hyphens, delete atomically and survive undo and editing', {

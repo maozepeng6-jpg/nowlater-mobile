@@ -64,7 +64,7 @@ async function runMobileFixture(page, exercise, { pointerInput = false } = {}) {
       response.end('<iframe src="/index.html" width="550" height="810"></iframe><script>' + script + '</script>');
       return;
     }
-    const mime = { '/index.html':'text/html', '/app.js':'text/javascript', '/daily-planner.js':'text/javascript', '/styles.css':'text/css' }[pathname];
+    const mime = { '/index.html':'text/html', '/app.js':'text/javascript', '/styles.css':'text/css' }[pathname];
     if (!mime) { response.writeHead(404).end(); return; }
     let source = await readFile(path.join(root, pathname), 'utf8');
     if (pathname === '/index.html') source = source.replace('<head>', '<head>' + seed);

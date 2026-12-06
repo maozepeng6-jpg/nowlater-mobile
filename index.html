@@ -11,7 +11,7 @@
   <link rel="manifest" href="./manifest.webmanifest" />
   <link rel="apple-touch-icon" sizes="180x180" href="./icons/icon-180.png" />
   <link rel="icon" type="image/png" href="./icons/icon-192.png" />
-  <link rel="stylesheet" href="./styles.css?v=16" />
+  <link rel="stylesheet" href="./styles.css?v=17" />
 </head>
 <body>
   <div id="app" class="app-shell">
@@ -20,7 +20,6 @@
       <div class="planner-topbar">
         <div class="planner-types">
           <button type="button" id="btn-new-now">Now / Later</button>
-          <button type="button" id="btn-new-daily"></button>
         </div>
         <time id="today-date"></time>
       </div>
@@ -47,7 +46,6 @@
 
     <!-- Main Note Surface -->
     <main class="note-surface" id="note-surface">
-      <div id="daily-editor" class="hidden"></div>
       <div class="note-list" id="note-list"></div>
       <div class="draft-area" id="draft-area"></div>
     </main>
@@ -90,7 +88,6 @@
   <!-- Toast -->
   <div id="toast" class="toast hidden"></div>
 
-  <script src="./daily-planner.js?v=16"></script>
-  <script src="./app.js?v=16"></script>
+  <script src="./app.js?v=17"></script>
 </body>
 </html>
