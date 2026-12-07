@@ -594,6 +594,106 @@
     return copy;
   }
 
+  function styledParagraphs(line, newStyle, selStart, selEnd) {
+    if (!line || line.table) return null;
+    const text = line.text || '';
+    const s0 = Math.max(0, Math.min(selStart ?? text.length, text.length));
+    const s1 = Math.max(s0, Math.min(selEnd ?? s0, text.length));
+    if ((line.style || 'plain') === 'plain' && newStyle === 'plain') return [line];
+
+    // Collect physical lines matching Apple getLineStart/contentsEnd semantics
+    const boldSet = rangesToSet(line.boldRanges, text.length, line.bold);
+    const strikeSet = rangesToSet(line.strikeRanges, text.length, line.strike);
+    const headingStarts = new Set(line.headingStarts || []);
+    const physical = [];
+    let pos = 0;
+    while (true) {
+      let end = pos;
+      let contentsEnd = pos;
+      while (end < text.length) {
+        const ch = text[end];
+        if (ch === '\r' && text[end + 1] === '\n') { contentsEnd = end; end += 2; break; }
+        if (ch === '\r' || ch === '\n' || ch === '\u2028' || ch === '\u2029') { contentsEnd = end; end += 1; break; }
+        end++;
+        contentsEnd = end;
+      }
+      const sliceText = text.slice(pos, contentsEnd);
+      const isBlank = sliceText.trim().length === 0;
+      let format = null;
+      if (!isBlank) {
+        const lead = sliceText.search(/\S/);
+        const trail = sliceText.search(/\s+$/);
+        const tStart = pos + (lead < 0 ? 0 : lead);
+        const tEnd = pos + (trail < 0 ? sliceText.length : trail);
+        const trimmed = text.slice(tStart, tEnd);
+        let isWholeBold = tEnd > tStart;
+        for (let i = tStart; i < tEnd; i++) { if (!boldSet.has(i)) { isWholeBold = false; break; } }
+        let isWholeStrike = tEnd > tStart;
+        for (let i = tStart; i < tEnd; i++) { if (!strikeSet.has(i)) { isWholeStrike = false; break; } }
+        format = {
+          isHeading: headingStarts.has(pos),
+          isRule: /^-{5,}$/.test(trimmed),
+          isWholeBold,
+          isWholeStrike
+        };
+      }
+      const prev = physical[physical.length - 1];
+      if (!isBlank && prev && !prev.isBlank && prev.format && format &&
+          !prev.format.isHeading && !format.isHeading &&
+          !prev.format.isRule && !format.isRule &&
+          prev.format.isWholeBold === format.isWholeBold &&
+          prev.format.isWholeStrike === format.isWholeStrike) {
+        prev.end = contentsEnd;
+      } else {
+        physical.push({ start: pos, end: contentsEnd, nextStart: end, isBlank, format });
+      }
+      if (end === contentsEnd) break;
+      pos = end;
+    }
+
+    const targets = new Set();
+    if (s1 > s0) {
+      physical.forEach((p, idx) => {
+        if (!p.isBlank && Math.min(s1, p.end) > Math.max(s0, p.start)) targets.add(idx);
+      });
+      if (targets.size === 0) {
+        physical.forEach((p, idx) => {
+          const nextS = idx + 1 < physical.length ? physical[idx + 1].start : text.length;
+          if (p.isBlank && s0 < nextS && s1 > p.start) targets.add(idx);
+        });
+      }
+    }
+    if (targets.size === 0) {
+      let caret = -1;
+      for (let idx = 0; idx < physical.length; idx++) {
+        if (physical[idx].start <= s0) caret = idx;
+      }
+      if (caret >= 0) targets.add(caret);
+    }
+    const firstTarget = targets.size ? Math.min(...targets) : -1;
+
+    const result = [];
+    let i = 0;
+    while (i < physical.length) {
+      const first = i;
+      const isTarget = targets.has(first);
+      const blank = physical[first].isBlank;
+      i++;
+      if (!isTarget) {
+        while (i < physical.length && !targets.has(i) && ((line.style || 'plain') === 'plain' || (blank && physical[i].isBlank))) {
+          i++;
+        }
+      }
+      const part = sliceLine(line, physical[first].start, physical[i - 1].end);
+      if (first === firstTarget) part.id = line.id;
+      part.style = isTarget ? newStyle : (blank ? 'plain' : (line.style || 'plain'));
+      part.checked = part.style === 'checklist' && (((line.style === 'checklist') && Boolean(line.checked)) || Boolean(line.done));
+      if (!isLineDone(part)) delete part.completedAt;
+      result.push(part);
+    }
+    return result;
+  }
+
   // --- Merge algorithm matching Swift Store.merge(local:remote:) ---
 
   function mergePayloads(local, remote, now = nowApple()) {
@@ -1252,6 +1352,120 @@
     renderAll();
   }
 
+  function appendLineTo(prev, other) {
+    const prevText = prev.text || '';
+    const otherText = other.text || '';
+    const base = prevText.length;
+    const nextLength = base + otherText.length;
+    for (const [wholeKey, rangeKey] of [['bold', 'boldRanges'], ['strike', 'strikeRanges']]) {
+      const merged = rangesToSet(prev[rangeKey], base, prev[wholeKey]);
+      const rhs = rangesToSet(other[rangeKey], otherText.length, other[wholeKey]);
+      for (const i of rhs) merged.add(base + i);
+      const res = setToRanges(merged, nextLength);
+      prev[wholeKey] = res.whole;
+      if (res.ranges) prev[rangeKey] = res.ranges;
+      else delete prev[rangeKey];
+    }
+    const headings = new Set(prev.headingStarts || []);
+    if (base === 0 && (other.headingStarts || []).includes(0)) headings.add(0);
+    for (const start of (other.headingStarts || [])) {
+      if (start > 0) headings.add(base + start);
+    }
+    if (headings.size > 0) prev.headingStarts = [...headings].sort((a, b) => a - b);
+    else delete prev.headingStarts;
+    prev.text = prevText + otherText;
+  }
+
+  function sameLineSection(a, b, grouped) {
+    return grouped
+      ? (isLineDone(a) === isLineDone(b) && Boolean(a.later) === Boolean(b.later))
+      : (Boolean(a.later) === Boolean(b.later));
+  }
+
+  function backspaceAtStart(lineID) {
+    const page = editorPage();
+    const idx = page.lines.findIndex((l) => l.id === lineID);
+    if (idx < 0 || page.lines[idx].table) return false;
+    const current = page.lines[idx];
+    const grouped = Boolean(page.showsLaterDivider);
+    const folds = headingFolds(page.lines);
+    let prevIdx = -1;
+    for (let j = idx - 1; j >= 0; j--) {
+      if (!folds.hiddenBy.has(page.lines[j].id)) { prevIdx = j; break; }
+    }
+    const prevSameSection = prevIdx >= 0 && sameLineSection(page.lines[prevIdx], current, grouped);
+    const currentText = current.text || '';
+
+    if ((current.style || 'plain') !== 'plain' && (currentText !== '' || !prevSameSection)) {
+      checkpointEditor();
+      current.style = 'plain';
+      current.checked = false;
+      if (!grouped || !isLineDone(current)) {
+        current.later = false;
+        delete current.done;
+        delete current.completedAt;
+      }
+      if (grouped) page.lines = orderedLines(page.lines);
+      state.editingLineID = current.id;
+      state.editingCell = null;
+      commitEditor();
+      renderAll();
+      focusLine(current.id, 0);
+      return true;
+    }
+
+    if (currentText === '') {
+      if (prevIdx >= 0 && prevSameSection) {
+        const prev = page.lines[prevIdx];
+        checkpointEditor();
+        page.lines.splice(idx, 1);
+        if (prev.table) {
+          state.editingLineID = null;
+          state.editingCell = { lineID: prev.id, cellID: prev.table.cells[0]?.id };
+        } else {
+          state.editingLineID = prev.id;
+          state.editingCell = null;
+        }
+        commitEditor();
+        renderAll();
+        if (!prev.table) focusLine(prev.id, (prev.text || '').length);
+        return true;
+      }
+      if ((current.headingStarts || []).includes(0)) {
+        checkpointEditor();
+        const nextHeadings = (current.headingStarts || []).filter((s) => s !== 0);
+        if (nextHeadings.length > 0) current.headingStarts = nextHeadings;
+        else {
+          delete current.headingStarts;
+          delete current.collapsed;
+        }
+        state.editingLineID = current.id;
+        state.editingCell = null;
+        commitEditor();
+        renderAll();
+        focusLine(current.id, 0);
+        return true;
+      }
+      return false;
+    }
+
+    if ((current.style || 'plain') === 'plain' && prevIdx === idx - 1 && prevSameSection &&
+        !page.lines[prevIdx].table && page.lines[prevIdx].style !== 'checklist' && !page.lines[prevIdx].collapsed) {
+      const prev = page.lines[prevIdx];
+      const joinCaret = (prev.text || '').length;
+      checkpointEditor();
+      appendLineTo(prev, current);
+      page.lines.splice(idx, 1);
+      state.editingLineID = prev.id;
+      state.editingCell = null;
+      commitEditor();
+      renderAll();
+      focusLine(prev.id, joinCaret);
+      return true;
+    }
+    return false;
+  }
+
   function deleteLine(lineID) {
     const page = editorPage();
     const idx = page.lines.findIndex((l) => l.id === lineID);
@@ -1343,18 +1557,25 @@
   }
 
   function toggleStyleAction(style) {
+    const page = editorPage();
     const line = activeLine();
     if (!line || line.table) return;
+    const idx = page.lines.findIndex((l) => l.id === line.id);
+    if (idx < 0) return;
     checkpointEditor();
     const nextStyle = line.style === style ? 'plain' : style;
-    line.style = nextStyle;
-    const inDone = Boolean(line.done);
-    line.checked = nextStyle === 'checklist' && (inDone || line.checked);
-    if (!isLineDone(line)) delete line.completedAt;
-    if (editorPage().showsLaterDivider) editorPage().lines = orderedLines(editorPage().lines);
+    const text = line.text || '';
+    const selStart = state.editingLineID === line.id ? (state.lastSelection.start ?? text.length) : text.length;
+    const selEnd = state.editingLineID === line.id ? (state.lastSelection.end ?? selStart) : selStart;
+    const parts = styledParagraphs(line, nextStyle, selStart, selEnd);
+    if (parts) {
+      page.lines.splice(idx, 1, ...parts);
+    }
+    if (page.showsLaterDivider) page.lines = orderedLines(page.lines);
     commitEditor();
     renderAll();
-    focusLine(line.id, (line.text || '').length);
+    const updated = page.lines.find((l) => l.id === line.id);
+    focusLine(line.id, updated ? (updated.text || '').length : 0);
   }
 
   function insertTableAction() {
@@ -2106,8 +2327,16 @@
       ta.addEventListener('beforeinput', event => {
         if (!event.cancelable || event.isComposing) return;
         if (event.inputType === 'historyUndo' && restoreRule()) event.preventDefault();
-        if ((event.inputType === 'deleteContentBackward' || event.inputType === 'deleteContentForward') &&
-            eraseRule(event.inputType === 'deleteContentBackward')) event.preventDefault();
+        if (event.inputType === 'deleteContentBackward' || event.inputType === 'deleteContentForward') {
+          const backward = event.inputType === 'deleteContentBackward';
+          if (eraseRule(backward)) {
+            event.preventDefault();
+            return;
+          }
+          if (backward && ta.selectionStart === 0 && ta.selectionEnd === 0 && backspaceAtStart(line.id)) {
+            event.preventDefault();
+          }
+        }
       });
       ta.addEventListener('keydown', (e) => {
         if (e.isComposing) return;
@@ -2115,18 +2344,20 @@
           e.preventDefault();
           return;
         }
-        if ((e.key === 'Backspace' || e.key === 'Delete') && !e.metaKey && !e.ctrlKey && !e.altKey && eraseRule(e.key === 'Backspace')) {
-          e.preventDefault();
-          return;
+        if ((e.key === 'Backspace' || e.key === 'Delete') && !e.metaKey && !e.ctrlKey && !e.altKey) {
+          const backward = e.key === 'Backspace';
+          if (eraseRule(backward)) {
+            e.preventDefault();
+            return;
+          }
+          if (backward && ta.selectionStart === 0 && ta.selectionEnd === 0 && backspaceAtStart(line.id)) {
+            e.preventDefault();
+            return;
+          }
         }
         if (e.key === 'Enter' && !e.shiftKey && line.style !== 'plain') {
           e.preventDefault();
           splitListItem(line.id, projection.source(ta.selectionStart), projection.source(ta.selectionEnd));
-        } else if (e.key === 'Backspace' && ta.value === '' && ta.selectionStart === 0 && ta.selectionEnd === 0) {
-          if (page.lines.length > 1) {
-            e.preventDefault();
-            deleteLine(line.id);
-          }
         }
       });
 
@@ -2294,7 +2525,7 @@
   }
 
   function focusLine(lineID, selStart, selEnd) {
-    requestAnimationFrame(() => {
+    const apply = () => {
       const ta = document.querySelector(`textarea.line-input[data-line-id="${lineID}"]`);
       if (!ta) return;
       ta.focus();
@@ -2305,6 +2536,11 @@
       try { ta.setSelectionRange(s, e); } catch {}
       state.lastSelection = { start: view.source(s), end: view.source(e) };
       autoSizeTextarea(ta);
+    };
+    apply();
+    requestAnimationFrame(() => {
+      const ta = document.querySelector(`textarea.line-input[data-line-id="${lineID}"]`);
+      if (ta) autoSizeTextarea(ta);
     });
   }
 
