@@ -90,6 +90,9 @@
       close: '关闭',
       pageActions: '页面操作',
       rename: '重命名页面',
+      moveToFolder: '放入文件夹',
+      removeFromFolder: '移出文件夹',
+      newSubPage: '新建子标签',
       moveLeft: '向左移动',
       moveRight: '向右移动',
       deletePage: '删除页面',
@@ -130,6 +133,9 @@
       close: 'Close',
       pageActions: 'Page Options',
       rename: 'Rename Page',
+      moveToFolder: 'Move to Folder',
+      removeFromFolder: 'Remove from Folder',
+      newSubPage: 'New Sub-tab',
       moveLeft: 'Move Left',
       moveRight: 'Move Right',
       deletePage: 'Delete Page',
@@ -195,7 +201,7 @@
 
   function makePage(opts = {}) {
     const ts = nowApple();
-    return {
+    const page = {
       id: opts.id || uuid(),
       title: opts.title ?? undefined,
       untitledNumber: opts.untitledNumber ?? 1,
@@ -204,6 +210,8 @@
       createdAt: opts.createdAt ?? ts,
       updatedAt: opts.updatedAt ?? ts
     };
+    if (opts.parentID) page.parentID = opts.parentID;
+    return page;
   }
 
   function isLineDone(line) {
@@ -743,6 +751,8 @@
     }
 
     if (mergedPages.length === 0) mergedPages.push(makePage());
+    const mergedPinned = new Set([mergedPages.find(p => p.showsLaterDivider)?.id].filter(Boolean));
+    sanitizeParents(mergedPages, mergedPinned);
     numberPages(mergedPages);
 
     const nextCurrent = mergedPages.some((p) => p.id === local.currentPageID)
@@ -812,6 +822,7 @@
         const parsed = JSON.parse(raw);
         if (parsed && Array.isArray(parsed.pages) && parsed.pages.length) {
           parsed.pages.forEach(normalizePage);
+          sanitizeParents(parsed.pages, new Set([parsed.pages.find((p) => p.showsLaterDivider)?.id].filter(Boolean)));
           numberPages(parsed.pages);
           pruneExpiredDone(parsed.pages);
           const cleanDel = parseDeletedPages(parsed.deletedPages);
@@ -1132,10 +1143,134 @@
     renderTabs();
   }
 
+  function sanitizeParents(pages, pinnedSet) {
+    const ids = new Set(pages.map((p) => p.id));
+    const rootIDs = new Set(pages.filter((p) => !pinnedSet.has(p.id) && !p.parentID).map((p) => p.id));
+    for (const p of pages) {
+      if (pinnedSet.has(p.id)) { delete p.parentID; continue; }
+      if (p.parentID && (p.parentID === p.id || !ids.has(p.parentID) || !rootIDs.has(p.parentID))) {
+        delete p.parentID;
+      }
+    }
+  }
+
+  function pinnedPageIDSet() {
+    return new Set([fixedPage('nowLater')?.id].filter(Boolean));
+  }
+
+  function unpinnedPagesList() {
+    const pinned = pinnedPageIDSet();
+    return state.payload.pages.filter((p) => !pinned.has(p.id));
+  }
+
+  function rootUnpinnedPages() {
+    return unpinnedPagesList().filter((p) => !p.parentID);
+  }
+
+  function childPages(parentID) {
+    return unpinnedPagesList().filter((p) => p.parentID === parentID);
+  }
+
+  function isFolderPage(id) {
+    return unpinnedPagesList().some((p) => p.parentID === id);
+  }
+
+  function activeFolderID() {
+    const cur = currentPage();
+    if (!cur) return null;
+    if (cur.parentID && unpinnedPagesList().some((p) => p.id === cur.parentID && !p.parentID)) {
+      return cur.parentID;
+    }
+    return isFolderPage(cur.id) ? cur.id : null;
+  }
+
+  function folderGroupTail(rootID, pages) {
+    const parentIdx = pages.findIndex((p) => p.id === rootID);
+    if (parentIdx < 0) return -1;
+    let lastChild = parentIdx;
+    for (let i = pages.length - 1; i >= 0; i--) {
+      if (pages[i].parentID === rootID) { lastChild = Math.max(lastChild, i); break; }
+    }
+    return lastChild + 1;
+  }
+
+  function nestPage(childID, parentID) {
+    const pinned = pinnedPageIDSet();
+    if (childID === parentID || pinned.has(childID) || pinned.has(parentID)) return;
+    const child = state.payload.pages.find((p) => p.id === childID);
+    const target = state.payload.pages.find((p) => p.id === parentID);
+    if (!child || !target) return;
+    const rootID = (target.parentID && !pinned.has(target.parentID)) ? target.parentID : target.id;
+    if (rootID === childID) return;
+    checkpoint();
+    const now = nowApple();
+    for (const p of state.payload.pages) {
+      if (p.id === childID || p.parentID === childID) {
+        p.parentID = rootID;
+        p.updatedAt = now;
+      }
+    }
+    sanitizeParents(state.payload.pages, pinned);
+    const idx = state.payload.pages.findIndex((p) => p.id === childID);
+    if (idx >= 0) {
+      const [moving] = state.payload.pages.splice(idx, 1);
+      const tail = folderGroupTail(rootID, state.payload.pages);
+      state.payload.pages.splice(tail >= 0 ? tail : state.payload.pages.length, 0, moving);
+    }
+    state.payload.currentPageID = childID;
+    state.payload.pageOrderUpdatedAt = now;
+    markChanged(false);
+    renderAll();
+  }
+
+  function unnestPage(childID) {
+    const idx = state.payload.pages.findIndex((p) => p.id === childID);
+    if (idx < 0 || !state.payload.pages[idx].parentID) return;
+    const formerParent = state.payload.pages[idx].parentID;
+    checkpoint();
+    const now = nowApple();
+    delete state.payload.pages[idx].parentID;
+    state.payload.pages[idx].updatedAt = now;
+    const [moving] = state.payload.pages.splice(idx, 1);
+    const tail = folderGroupTail(formerParent, state.payload.pages);
+    state.payload.pages.splice(tail >= 0 ? tail : state.payload.pages.length, 0, moving);
+    state.payload.currentPageID = childID;
+    state.payload.pageOrderUpdatedAt = now;
+    markChanged(false);
+    renderAll();
+  }
+
+  function addChildPage(parentID) {
+    const target = unpinnedPagesList().find((p) => p.id === parentID);
+    if (!target) return;
+    const rootID = target.parentID || target.id;
+    checkpoint();
+    const now = nowApple();
+    const reserved = new Set(state.payload.pages.map((p) => p.untitledNumber).filter(Boolean));
+    let n = 1;
+    while (reserved.has(n)) n++;
+    const page = makePage({ untitledNumber: n, parentID: rootID, createdAt: now, updatedAt: now });
+    const tail = folderGroupTail(rootID, state.payload.pages);
+    state.payload.pages.splice(tail >= 0 ? tail : state.payload.pages.length, 0, page);
+    state.payload.currentPageID = page.id;
+    state.payload.pageOrderUpdatedAt = now;
+    state.editingLineID = null;
+    state.editingCell = null;
+    markChanged(false);
+    renderAll();
+  }
+
   function movePageBy(id, delta) {
+    const page = state.payload.pages.find((p) => p.id === id);
+    if (!page) return;
+    const scope = page.parentID ? childPages(page.parentID) : rootUnpinnedPages();
+    const sIdx = scope.findIndex((p) => p.id === id);
+    const sTo = sIdx + delta;
+    if (sIdx < 0 || sTo < 0 || sTo >= scope.length) return;
+    const targetID = scope[sTo].id;
     const idx = state.payload.pages.findIndex((p) => p.id === id);
-    const to = idx + delta;
-    if (idx < 0 || to < 0 || to >= state.payload.pages.length) return;
+    const to = state.payload.pages.findIndex((p) => p.id === targetID);
+    if (idx < 0 || to < 0) return;
     checkpoint();
     const [p] = state.payload.pages.splice(idx, 1);
     state.payload.pages.splice(to, 0, p);
@@ -1152,10 +1287,17 @@
     if (state.payload.pages.length === 1) {
       const p = state.payload.pages[0];
       delete p.title;
+      delete p.parentID;
       p.lines = [makeLine()];
       p.showsLaterDivider = false;
       p.updatedAt = now;
     } else {
+      for (const p of state.payload.pages) {
+        if (p.parentID === id) {
+          delete p.parentID;
+          p.updatedAt = now;
+        }
+      }
       state.payload.pages.splice(idx, 1);
       state.payload.deletedPages = state.payload.deletedPages || {};
       state.payload.deletedPages[id] = now;
@@ -2025,21 +2167,164 @@
 
   function renderTabs() {
     const scroll = document.getElementById('tabs-scroll');
+    const subBar = document.getElementById('sub-tabs-bar');
+    const subScroll = document.getElementById('sub-tabs-scroll');
+    const addSubBtn = document.getElementById('btn-add-subpage');
     scroll.innerHTML = '';
-    const pinned = new Set([fixedPage('nowLater')?.id].filter(Boolean));
-    for (const page of state.payload.pages) {
-      if (pinned.has(page.id)) continue;
+    const activeFolder = activeFolderID();
+    const roots = rootUnpinnedPages();
+
+    const makeTabButton = (page, isSub) => {
       const btn = document.createElement('button');
-      const isCurrent = page.id === state.payload.currentPageID;
-      btn.className = 'page-tab' + (isCurrent ? ' active' : '');
-      btn.textContent = pageDisplayTitle(page);
+      const isFolder = !isSub && isFolderPage(page.id);
+      const isFolderActive = isFolder && activeFolder === page.id;
+      const isCurrent = page.id === state.payload.currentPageID || isFolderActive;
+      btn.type = 'button';
+      btn.dataset.pageId = page.id;
+      btn.className = 'page-tab' + (isSub ? ' sub-tab' : '') + (isCurrent ? ' active' : '');
+      const label = document.createElement('span');
+      label.textContent = pageDisplayTitle(page);
+      btn.appendChild(label);
+      if (isFolder) {
+        const arrow = document.createElement('span');
+        arrow.className = 'folder-arrow';
+        arrow.innerHTML = isFolderActive
+          ? '<svg viewBox="0 0 12 12" width="10" height="10" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 4.5 6 8l3.5-3.5"/></svg>'
+          : '<svg viewBox="0 0 12 12" width="10" height="10" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 2.5 8 6 4.5 9.5"/></svg>';
+        btn.appendChild(arrow);
+      }
+
+      let suppressedClick = false;
       btn.onclick = () => {
-        if (isCurrent) openPageOptionsModal(page);
+        if (suppressedClick) { suppressedClick = false; return; }
+        if (page.id === state.payload.currentPageID) openPageOptionsModal(page);
         else selectPage(page.id);
       };
+
+      // Pointer drag: on mouse drag immediately past 5px, on touch after long-press or clear drag.
+      let dragState = null;
+      btn.addEventListener('pointerdown', (e) => {
+        if (e.button !== 0 && e.pointerType === 'mouse') return;
+        const startX = e.clientX;
+        const startY = e.clientY;
+        let armed = e.pointerType === 'mouse';
+        let holdTimer = null;
+        if (!armed) {
+          holdTimer = setTimeout(() => {
+            armed = true;
+            btn.classList.add('dragging');
+          }, 260);
+        }
+        const clearDropTargets = () => {
+          scroll.querySelectorAll('.drop-target').forEach((el) => el.classList.remove('drop-target'));
+        };
+        const findNestTarget = (cx, cy) => {
+          if (isSub) return null;
+          for (const candidate of scroll.querySelectorAll('.page-tab')) {
+            const cid = candidate.dataset.pageId;
+            if (!cid || cid === page.id) continue;
+            const r = candidate.getBoundingClientRect();
+            const inset = Math.min(14, r.width * 0.24);
+            if (cy >= r.top - 10 && cy <= r.bottom + 10 && cx >= r.left + inset && cx <= r.right - inset) {
+              return cid;
+            }
+          }
+          return null;
+        };
+        const onMove = (ev) => {
+          const dx = ev.clientX - startX;
+          const dy = ev.clientY - startY;
+          if (!armed) {
+            if (Math.hypot(dx, dy) > 8) { clearTimeout(holdTimer); cleanup(); }
+            return;
+          }
+          if (!dragState) {
+            if (Math.hypot(dx, dy) < 5) return;
+            dragState = { nestTarget: null, unnestUp: false };
+            btn.classList.add('dragging');
+          }
+          clearDropTargets();
+          if (isSub && page.parentID) {
+            const barRect = subScroll.getBoundingClientRect();
+            dragState.unnestUp = ev.clientY < barRect.top - 12;
+          } else {
+            const target = findNestTarget(ev.clientX, ev.clientY);
+            dragState.nestTarget = target;
+            if (target) {
+              const el = scroll.querySelector(`.page-tab[data-page-id="${target}"]`);
+              if (el) el.classList.add('drop-target');
+            }
+          }
+        };
+        const cleanup = () => {
+          clearTimeout(holdTimer);
+          window.removeEventListener('pointermove', onMove);
+          window.removeEventListener('pointerup', onUp);
+          window.removeEventListener('pointercancel', cleanup);
+          btn.classList.remove('dragging');
+          clearDropTargets();
+        };
+        const onUp = (ev) => {
+          const active = dragState;
+          dragState = null;
+          cleanup();
+          if (!active) return;
+          suppressedClick = true;
+          if (active.nestTarget) {
+            nestPage(page.id, active.nestTarget);
+          } else if (active.unnestUp) {
+            unnestPage(page.id);
+          } else {
+            // Horizontal reorder drop onto gap/edge.
+            const container = isSub ? subScroll : scroll;
+            const siblings = [...container.querySelectorAll('.page-tab')].map((el) => el.dataset.pageId);
+            const fromIdx = siblings.indexOf(page.id);
+            const minDest = isSub ? 1 : 0;
+            if (fromIdx >= minDest) {
+              let dest = fromIdx;
+              for (let i = minDest; i < siblings.length; i++) {
+                if (i === fromIdx) continue;
+                const r = container.querySelector(`.page-tab[data-page-id="${siblings[i]}"]`).getBoundingClientRect();
+                const mid = (r.left + r.right) / 2;
+                if (i > fromIdx && ev.clientX > mid) dest = Math.max(dest, i);
+                if (i < fromIdx && ev.clientX < mid) dest = Math.min(dest, i);
+              }
+              if (dest !== fromIdx) movePageBy(page.id, dest - fromIdx);
+            }
+          }
+        };
+        window.addEventListener('pointermove', onMove);
+        window.addEventListener('pointerup', onUp);
+        window.addEventListener('pointercancel', cleanup);
+      });
+      return btn;
+    };
+
+    for (const page of roots) {
+      const btn = makeTabButton(page, false);
       scroll.appendChild(btn);
-      if (isCurrent) {
+      if (page.id === state.payload.currentPageID || (activeFolder && activeFolder === page.id)) {
         requestAnimationFrame(() => btn.scrollIntoView({ behavior: 'smooth', inline: 'nearest', block: 'nearest' }));
+      }
+    }
+
+    if (subBar && subScroll && addSubBtn) {
+      if (activeFolder) {
+        const parent = state.payload.pages.find((p) => p.id === activeFolder);
+        const items = parent ? [parent, ...childPages(activeFolder)] : childPages(activeFolder);
+        subScroll.innerHTML = '';
+        for (const item of items) {
+          const btn = makeTabButton(item, true);
+          subScroll.appendChild(btn);
+          if (item.id === state.payload.currentPageID) {
+            requestAnimationFrame(() => btn.scrollIntoView({ behavior: 'smooth', inline: 'nearest', block: 'nearest' }));
+          }
+        }
+        addSubBtn.onclick = () => addChildPage(activeFolder);
+        subBar.classList.remove('hidden');
+      } else {
+        subBar.classList.add('hidden');
+        subScroll.innerHTML = '';
       }
     }
   }
@@ -2648,15 +2933,21 @@
   }
 
   function openPageOptionsModal(page) {
-    const idx = state.payload.pages.findIndex((p) => p.id === page.id);
+    const scope = page.parentID ? childPages(page.parentID) : rootUnpinnedPages();
+    const idx = scope.findIndex((p) => p.id === page.id);
+    const folderRoots = rootUnpinnedPages().filter((p) => p.id !== page.id && p.id !== page.parentID);
+    const folder = isFolderPage(page.id);
     openModal(`
       <h3 class="modal-title">${t('pageActions')}</h3>
       <label class="field-label">${t('rename')}</label>
       <input id="page-title-input" class="field-input" type="text" />
       <div class="sheet-list">
+        ${folder ? `<button class="sheet-item" id="p-add-sub"><span>${t('newSubPage')}</span><span>+</span></button>` : ''}
+        ${page.parentID ? `<button class="sheet-item" id="p-unnest"><span>${t('removeFromFolder')}</span><span>↗</span></button>` : ''}
+        ${!page.parentID && folderRoots.length ? `<div id="p-nest-list" style="display:flex;gap:6px;flex-wrap:wrap;padding:4px 0;"></div>` : ''}
         ${page.showsLaterDivider ? `<button class="sheet-item" id="p-plain">${lang === 'zh' ? '取消页面类型' : 'Convert to plain note'}</button>` : ''}
         ${idx > 0 ? `<button class="sheet-item" id="p-left"><span>${t('moveLeft')}</span><span>←</span></button>` : ''}
-        ${idx < state.payload.pages.length - 1 ? `<button class="sheet-item" id="p-right"><span>${t('moveRight')}</span><span>→</span></button>` : ''}
+        ${idx >= 0 && idx < scope.length - 1 ? `<button class="sheet-item" id="p-right"><span>${t('moveRight')}</span><span>→</span></button>` : ''}
         <button class="sheet-item danger" id="p-del"><span>${t('deletePage')}</span></button>
       </div>
       <div class="btn-row">
@@ -2667,6 +2958,21 @@
     const title = document.getElementById('page-title-input');
     title.value = page.title || '';
     title.placeholder = pageDisplayTitle(page);
+    const addSub = document.getElementById('p-add-sub');
+    if (addSub) addSub.onclick = () => { closeModal(); addChildPage(page.id); };
+    const unnest = document.getElementById('p-unnest');
+    if (unnest) unnest.onclick = () => { closeModal(); unnestPage(page.id); };
+    const nestList = document.getElementById('p-nest-list');
+    if (nestList) {
+      for (const r of folderRoots) {
+        const b = document.createElement('button');
+        b.className = 'sheet-item';
+        b.style.cssText = 'flex:0 0 auto;width:auto;padding:6px 10px;font-size:13px;';
+        b.textContent = `${t('moveToFolder')}: ${pageDisplayTitle(r)}`;
+        b.onclick = () => { closeModal(); nestPage(page.id, r.id); };
+        nestList.appendChild(b);
+      }
+    }
     const plain = document.getElementById('p-plain');
     if (plain) plain.onclick = () => {
       closeModal();
@@ -2675,7 +2981,7 @@
       toggleGroupsAction();
     };
     if (idx > 0) document.getElementById('p-left').onclick = () => { movePageBy(page.id, -1); closeModal(); };
-    if (idx < state.payload.pages.length - 1) document.getElementById('p-right').onclick = () => { movePageBy(page.id, 1); closeModal(); };
+    if (idx >= 0 && idx < scope.length - 1) document.getElementById('p-right').onclick = () => { movePageBy(page.id, 1); closeModal(); };
     document.getElementById('p-del').onclick = () => { closeModal(); deletePage(page.id); };
     document.getElementById('p-cancel').onclick = closeModal;
     document.getElementById('p-save').onclick = () => {
