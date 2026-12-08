@@ -69,6 +69,7 @@ html, body {
 }
 
 .tabs-scroll {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 7px;
@@ -76,6 +77,18 @@ html, body {
   scrollbar-width: none;
   -webkit-overflow-scrolling: touch;
   padding: 1px 0;
+}
+
+.tab-insert-line {
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  width: 2px;
+  border-radius: 2px;
+  background: rgba(255, 255, 255, 0.9);
+  pointer-events: none;
+  transform: translateX(-1px);
+  z-index: 4;
 }
 
 .tabs-scroll::-webkit-scrollbar { display: none; }

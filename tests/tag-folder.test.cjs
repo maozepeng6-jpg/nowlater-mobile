@@ -36,10 +36,19 @@ async function exerciseTagFolders() {
   win.dispatchEvent(new win.PointerEvent('pointermove', {
     pointerType: 'mouse', clientX: startX - 10, clientY: startY, bubbles: true
   }));
+  // Edge of parent tab shows vertical insertion line without shifting targets.
+  const leftEdgeX = pRect.left + 2;
+  win.dispatchEvent(new win.PointerEvent('pointermove', {
+    pointerType: 'mouse', clientX: leftEdgeX, clientY: targetY, bubbles: true
+  }));
+  check(Boolean(doc.querySelector('#tabs-scroll .tab-insert-line')) && !parentTab.classList.contains('drop-target'),
+    'hovering tab edge previews vertical insertion line instead of folder highlight');
+
   win.dispatchEvent(new win.PointerEvent('pointermove', {
     pointerType: 'mouse', clientX: targetX, clientY: targetY, bubbles: true
   }));
-  check(parentTab.classList.contains('drop-target'), 'target tab highlights when dragged tab hovers its center');
+  check(parentTab.classList.contains('drop-target') && !doc.querySelector('#tabs-scroll .tab-insert-line'),
+    'hovering tab center highlights target folder and hides insertion line');
 
   win.dispatchEvent(new win.PointerEvent('pointerup', {
     pointerType: 'mouse', clientX: targetX, clientY: targetY, bubbles: true

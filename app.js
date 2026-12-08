@@ -2217,6 +2217,34 @@
         }
         const clearDropTargets = () => {
           scroll.querySelectorAll('.drop-target').forEach((el) => el.classList.remove('drop-target'));
+          document.querySelectorAll('.tab-insert-line').forEach((el) => el.remove());
+        };
+        const computeReorderSlot = (cx) => {
+          const container = isSub ? subScroll : scroll;
+          const items = [...container.querySelectorAll('.page-tab')];
+          const siblings = items.map((el) => el.dataset.pageId);
+          const fromIdx = siblings.indexOf(page.id);
+          const minIdx = isSub ? 1 : 0;
+          if (fromIdx < minIdx) return { container, dest: fromIdx, x: null };
+          const rawGap = items.filter((el) => {
+            const r = el.getBoundingClientRect();
+            return (r.left + r.right) / 2 < cx;
+          }).length;
+          const gap = Math.min(Math.max(minIdx, rawGap), items.length);
+          const dest = gap <= fromIdx ? gap : (gap > fromIdx + 1 ? gap - 1 : fromIdx);
+          if (dest === fromIdx) return { container, dest, x: null };
+          const cRect = container.getBoundingClientRect();
+          let lineX;
+          if (gap <= 0) {
+            lineX = items[0].getBoundingClientRect().left - cRect.left + container.scrollLeft - 1;
+          } else if (gap >= items.length) {
+            lineX = items[items.length - 1].getBoundingClientRect().right - cRect.left + container.scrollLeft + 1;
+          } else {
+            const leftR = items[gap - 1].getBoundingClientRect();
+            const rightR = items[gap].getBoundingClientRect();
+            lineX = (leftR.right + rightR.left) / 2 - cRect.left + container.scrollLeft;
+          }
+          return { container, dest, x: lineX };
         };
         const findNestTarget = (cx, cy) => {
           if (isSub) return null;
@@ -2247,12 +2275,22 @@
           if (isSub && page.parentID) {
             const barRect = subScroll.getBoundingClientRect();
             dragState.unnestUp = ev.clientY < barRect.top - 12;
-          } else {
+          }
+          if (!dragState.unnestUp) {
             const target = findNestTarget(ev.clientX, ev.clientY);
             dragState.nestTarget = target;
             if (target) {
               const el = scroll.querySelector(`.page-tab[data-page-id="${target}"]`);
               if (el) el.classList.add('drop-target');
+            } else {
+              const slot = computeReorderSlot(ev.clientX);
+              dragState.reorderDest = slot.dest;
+              if (slot.x != null) {
+                const bar = document.createElement('div');
+                bar.className = 'tab-insert-line';
+                bar.style.left = `${slot.x}px`;
+                slot.container.appendChild(bar);
+              }
             }
           }
         };
@@ -2275,22 +2313,11 @@
           } else if (active.unnestUp) {
             unnestPage(page.id);
           } else {
-            // Horizontal reorder drop onto gap/edge.
+            const slot = computeReorderSlot(ev.clientX);
             const container = isSub ? subScroll : scroll;
             const siblings = [...container.querySelectorAll('.page-tab')].map((el) => el.dataset.pageId);
             const fromIdx = siblings.indexOf(page.id);
-            const minDest = isSub ? 1 : 0;
-            if (fromIdx >= minDest) {
-              let dest = fromIdx;
-              for (let i = minDest; i < siblings.length; i++) {
-                if (i === fromIdx) continue;
-                const r = container.querySelector(`.page-tab[data-page-id="${siblings[i]}"]`).getBoundingClientRect();
-                const mid = (r.left + r.right) / 2;
-                if (i > fromIdx && ev.clientX > mid) dest = Math.max(dest, i);
-                if (i < fromIdx && ev.clientX < mid) dest = Math.min(dest, i);
-              }
-              if (dest !== fromIdx) movePageBy(page.id, dest - fromIdx);
-            }
+            if (fromIdx >= 0 && slot.dest !== fromIdx) movePageBy(page.id, slot.dest - fromIdx);
           }
         };
         window.addEventListener('pointermove', onMove);
